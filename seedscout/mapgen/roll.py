@@ -6,8 +6,8 @@
     python mapgen\\roll.py --out mapgen\\out\\roll --rank-only --report-top 5
 
 Per game: setup/resolve_players.resolve (game seed + human leader + counts -> real players; games whose HUMAN
-is an ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are recorded as "skipped" and not generated;
-an AI ocean-start leader is generated normally)
+is an ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are recorded as generated like any other game,
+as an AI and as the human)
 then one worker subprocess runs session.Session (one Havok state per process, see run_all.py) and the scout
 analysis in-process (scout/analyze.py + scout/filters.py, no files needed), and returns one row. Rows are
 appended to <out>/results.jsonl (resumable: games already there are skipped; --retry-errors re-runs errors).
@@ -481,7 +481,7 @@ def main():
             # rows skipped by the old rule (any ocean-start leader, reason "ocean-start leader ...") are redone:
             # AI ocean-start leaders are generated now
             redo_old_skip = old is not None and old.get("status") == "skipped" and \
-                str(old.get("skip_reason", "")).startswith("ocean-start leader")
+                "ocean-start leader" in str(old.get("skip_reason", ""))
             if old is not None and not (a.retry_errors and old.get("status") == "error") and not redo_old_skip:
                 continue
             majors = [{"leader": None} for _ in range(nmaj)]
@@ -490,13 +490,11 @@ def main():
             pl = {"majors": r["majors"], "minors": r["minors"], "ids": r["ids"], "barbarians": r["barbarians"]}
             base = {"key": key, "script": script, "size": size, "human": human, "map_seed": s32(m),
                     "game_seed": s32(g), "name": map_name(script, size, m, g)}
-            # only a HUMAN ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE; slot 0 = the human, also
-            # when the human is RANDOM) is skipped; AI ones are generated (StartPositioner ocean natives ported)
+            # ocean-start leaders (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are generated like everyone else, as an
+            # AI and as the human (StartPositioner ocean natives ported; the row gets "ocean_start_human" so the
+            # app can say that a start on water makes most start-based conditions meaningless)
             if r["majors"] and r["majors"][0]["leader"] in ocean:
-                skipped.append(dict(base, status="skipped",
-                                    skip_reason="human ocean-start leader " + r["majors"][0]["leader"],
-                                    majors=[p["leader"] for p in r["majors"]], db=db_env["db"]))
-                continue
+                base["ocean_start_human"] = True
             jobs.append(dict(base, players=pl, spec=spec, keys=keys, player=player, out=os.path.abspath(a.out),
                              keep_all=a.keep_all, post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"],
                              _environ=environ))
@@ -528,7 +526,7 @@ def main():
                       flush=True)
 
         print(f"{len(pairs)} games requested, {len(pairs) - len(jobs) - len(skipped)} already in {res_path}, "
-              f"{len(skipped)} skipped (human ocean-start leader), {len(jobs)} to generate on {a.workers} workers; "
+              f"{len(skipped)} skipped, {len(jobs)} to generate on {a.workers} workers; "
               f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}", flush=True)
         for r in skipped:
             record(r)

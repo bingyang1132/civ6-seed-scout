@@ -473,7 +473,7 @@ $("#r-size").addEventListener("change", () => {
   const s = META.sizes.find(x => x.type === $("#r-size").value);
   if (s) { $("#r-majors").value = s.majors; $("#r-cs").value = s.city_states; }
 });
-function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? " ⚠海上出生，不能作为玩家（AI 库佩支持）" : ""}`; }
+function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? "（海上出生：有大洋的地图上出生在海里，按出生点筛选意义不大）" : ""}`; }
 function renderLeaders() {
   const q = $("#r-leader-q").value.trim().toLowerCase();
   const list = META.leaders.filter(l => !q || (l.leader_zh + l.civ_zh + l.leader + l.civ).toLowerCase().includes(q));

@@ -9,8 +9,8 @@
 
 Implementations
   LocalEngine  (fallback, working): per map, one subprocess chain
-      resolve_players.py  -> real players for the game seed (skips seeds whose HUMAN is an ocean-start leader;
-                             an AI ocean-start leader such as Kupe is generated normally)
+      resolve_players.py  -> real players for the game seed (ocean-start leaders such as Kupe are generated
+                             normally, as an AI and as the human)
       session.py --lite   -> the map
       app/scout_job.py    -> scout analysis + filter
   RollEngine   (mapgen/roll.py backed): see RollEngine docstring; selected by get_engine() only if roll.py exists
@@ -399,10 +399,9 @@ class LocalEngine:
                 pj = _read_json(players) or {}
                 ocean = set(sp.get("ocean_start_leaders") or [])
                 row["human_leader"] = (pj.get("majors") or [{}])[0].get("leader")
-                # only a HUMAN ocean-start leader (slot 0, also a RANDOM human) is skipped; AI Kupe is generated
+                # ocean-start leaders (Kupe) are generated like everyone else, as an AI and as the human
                 if row["human_leader"] in ocean:
-                    row.update(status="skipped", reason="玩家是海上出生领袖（%s），不支持" % row["human_leader"])
-                    return
+                    row["ocean_start_human"] = True
                 cmd = [py, os.path.join(eng, "session.py"), "--script", sp["script"], "--size", sp["size"],
                        "--seed", str(m), "--game-seed", str(g), "--players", players, "--lite", "--out", mdir,
                        "--post-mods", sp.get("post_mods") or "auto"]

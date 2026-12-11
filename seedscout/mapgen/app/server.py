@@ -36,7 +36,7 @@ import hidmeta  # noqa: E402
 import paths  # noqa: E402
 import validate  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
