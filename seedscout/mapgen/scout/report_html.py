@@ -47,7 +47,46 @@ def A_count(a, kind, n):
     return sum(h[1:n + 1])
 
 
-DEFAULT_MAIN = ("CONSTRUCTION", "METALLURGY")   # shown first when the filter chose no category
+DEFAULT_MAIN = ("CONSTRUCTION", "METALLURGY")
+_CLS_ZH = {"bonus": "加成", "luxury": "奢侈", "strategic": "战略", "artifact": "文物"}
+
+
+def _checks_html(fr):
+    """条件检查: one row per rule of the filter (sentence, measured value, verdict / soft score)."""
+    checks = fr.get("checks") or []
+    if not checks:
+        return ""
+    out = ["<h2>条件检查</h2><table><tr><th>#</th><th>条件</th><th>类型</th><th>实际</th><th>结果</th></tr>"]
+
+    def val(c):
+        v = c.get("value")
+        if c.get("detail"):
+            return _e(c["detail"])
+        if v is None:
+            return "无" if c.get("fn") == "nearest" else "-"
+        return _e(int(v) if isinstance(v, float) and v == int(v) else v)
+
+    def verdict(c):
+        if c.get("mode") == "soft":
+            return ('<span class="ok">+%s</span>' % _e(c.get("score")) if c.get("score") else
+                    '<span class="muted">+0</span>')
+        return '<span class="ok">✔ 通过</span>' if c.get("pass") else '<span class="bad">✘ 未通过</span>'
+    for k, c in enumerate(checks, 1):
+        if c.get("off"):
+            out.append('<tr><td class=num>%d</td><td class=muted>%s</td><td class=muted>停用</td><td></td><td></td></tr>'
+                       % (k, _e(c.get("text"))))
+            continue
+        kind = "加分" if c.get("mode") == "soft" else ("必须（任一）" if c.get("group") else "必须")
+        out.append("<tr%s><td class=num>%d</td><td>%s</td><td>%s</td><td class=num>%s</td><td>%s</td></tr>" % (
+            "" if c.get("pass") or c.get("mode") == "soft" else ' class="failrow"', k,
+            _e("任一条件满足即可" if c.get("group") else c.get("text")), kind,
+            "" if c.get("group") else val(c), verdict(c)))
+        for m in c.get("members") or []:
+            out.append("<tr><td></td><td>　或 %s</td><td class=muted>组内</td><td class=num>%s</td><td>%s</td></tr>" % (
+                _e(m.get("text")), val(m), verdict(m)))
+    out.append("</table><p class=muted>“实际”是本图测得的值（距离为环数，“无” = 范围内没有）。产出为近似值。"
+               "加分条件不影响是否通过，只计入分数。</p>")
+    return "\n".join(out)   # shown first when the filter chose no category
 
 
 def _industry_html(a, filter_result=None):
@@ -63,13 +102,17 @@ def _industry_html(a, filter_result=None):
     N = fm.get("within", 7)
     M = fm.get("copies", 2)
     hidden_ok = fm.get("hidden", True)
+    only_cls, not_cls = set(fm.get("classes") or ()), set(fm.get("not_classes") or ())
+    cls_ok = lambda e: (not only_cls or e.get("class") in only_cls) and e.get("class") not in not_cls  # noqa: E731
     cats = sorted(ind.get("categories") or [],
                   key=lambda c: (c["key"] not in chosen, chosen.index(c["key"]) if c["key"] in chosen else 0))
     P = ["<h2>和而不同行业资源（资源用途）· %d 环内同种 ≥%d 个可开行业</h2>" % (N, M)]
     if fm:
-        P.append("<p>筛选所选类别：可开行业的资源 <b>%d 种</b>（%s）；%s隐藏资源。</p>" % (
+        P.append("<p>筛选所选类别：可开行业的资源 <b>%d 种</b>（%s）；%s隐藏资源%s。</p>" % (
             fm["q"], "、".join("%s %d 种" % (_e(next((c["zh"] for c in cats if c["key"] == k), k)), q)
-                              for k, q in fm["cats"].items()), "含" if hidden_ok else "不含"))
+                              for k, q in fm["cats"].items()), "含" if hidden_ok else "不含",
+            "".join(["；只计 " + "/".join(_CLS_ZH.get(c, c) for c in only_cls) if only_cls else "",
+                     "；不含 " + "/".join(_CLS_ZH.get(c, c) for c in not_cls) if not_cls else ""])))
     head = ("<table><tr><th>类别</th><th>可开</th><th>资源：%d 环内个数（最近环数；隐 = 开局不可见·揭示科技；改良设施）"
             "<span class=muted> 灰色 = 只在 %d–%d 环</span></th></tr>" % (N, N + 1, ind["radius"]))
     P.append(head)
@@ -80,7 +123,7 @@ def _industry_html(a, filter_result=None):
             continue
         items, q = [], 0
         for e in c["resources"]:
-            n = sum(1 for d in e["dists"] if d <= N) if (hidden_ok or not e.get("hidden")) else 0
+            n = sum(1 for d in e["dists"] if d <= N) if ((hidden_ok or not e.get("hidden")) and cls_ok(e)) else 0
             ok = n >= M
             q += ok
             t = "%s %d（%d环" % (_e(e["zh"]), n, e["min_dist"])
@@ -130,24 +173,27 @@ def write_report(ctx, a, outdir, filter_result=None):
     P = []
     P.append("""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>刷图报告 %s %s</title>
 <style>
-body{font-family:"Microsoft YaHei",sans-serif;margin:16px 24px;color:#222;max-width:1500px}
-h1{font-size:22px;margin:4px 0} h2{font-size:17px;border-bottom:2px solid #c33;padding-bottom:2px;margin-top:22px}
-table{border-collapse:collapse;font-size:13px;margin:4px 0} td,th{border:1px solid #ccc;padding:2px 7px;text-align:left}
-th{background:#f0ece4} td.num{text-align:right} tr.key td{background:#fff3c4;font-weight:bold}
-.seeds{font-size:18px;background:#222;color:#fff;padding:8px 14px;display:inline-block;border-radius:4px}
-.seeds b{color:#ffd54a;font-size:22px;margin:0 6px} .ok{color:#080;font-weight:bold} .bad{color:#c00;font-weight:bold}
-.grid{display:flex;flex-wrap:wrap;gap:24px} .muted{color:#777;font-size:12px} img{max-width:100%%;border:1px solid #bbb}
-pre{font-family:"Microsoft YaHei UI",monospace;font-size:13px;line-height:1.15;background:#fafaf5;padding:8px}
+html{background:#ece9e2}
+body{font-family:"Microsoft YaHei",sans-serif;margin:18px auto;padding:18px 32px 28px;color:#222;font-size:15px;line-height:1.5;max-width:1320px;background:#fff;border-radius:8px;box-shadow:0 1px 6px rgba(0,0,0,.12)}
+img{display:block;margin:6px auto} .grid>table{flex:0 0 auto;align-self:flex-start} .grid>div{flex:1 1 560px;min-width:0} .hdr{text-align:center;margin-bottom:6px}
+h1{font-size:24px;margin:4px 0} h2{font-size:19px;border-bottom:2px solid #c33;padding-bottom:2px;margin-top:22px}
+table{border-collapse:collapse;font-size:14.5px;margin:4px 0} td,th{border:1px solid #ccc;padding:3px 8px;text-align:left}
+th{background:#f0ece4} td.num{text-align:right} tr.key td{background:#fff3c4;font-weight:bold} tr.failrow td{background:#fde8e8}
+.seeds{font-size:19px;background:#222;color:#fff;padding:8px 14px;display:inline-block;border-radius:4px}
+.seeds b{color:#ffd54a;font-size:24px;margin:0 6px} .ok{color:#080;font-weight:bold} .bad{color:#c00;font-weight:bold}
+.grid{display:flex;flex-wrap:wrap;gap:24px} .muted{color:#777;font-size:13px} img{max-width:100%%;border:1px solid #bbb}
+pre{font-family:"Microsoft YaHei UI",monospace;font-size:14.5px;line-height:1.15;background:#fafaf5;padding:8px}
 </style></head><body>""" % (_e(m["map_seed"]), _e(m["game_seed"])))
-    P.append("<h1>刷图报告：%s（%s） · %s</h1>" % (_e(s["civ_zh"]), _e(s["leader_zh"]), _e(m["script"])))
+    P.append("<div class=hdr><h1>刷图报告：%s（%s） · %s</h1>" % (_e(s["civ_zh"]), _e(s["leader_zh"]), _e(m["script"])))
     P.append('<div class="seeds">地图种子<b>%s</b> 游戏种子<b>%s</b> 地图 %s · 尺寸 %s（%dx%d）</div>' % (
         _e(m["map_seed"]), _e(m["game_seed"]), _e(m["script"]), _e(m["map_size_zh"]), m["W"], m["H"]))
-    P.append('<p class="muted">数据来源：%s（%s）。离线生成的地图尚未与实机逐格比对；文明/城邦名单若来自 session.py 的默认占位设置，'
-             '不代表真实开局的随机结果。</p>' % (_e(m["source"]), _e(m["kind"])))
+    P.append('<p class="muted">数据来源：%s（%s）。离线生成结果依赖当前启用的模组和游戏版本，换了模组组合后同一组种子会得到不同的图；'
+             '文明/城邦名单若来自 session.py 的默认占位设置，不代表真实开局的随机结果。</p></div>' % (_e(m["source"]), _e(m["kind"])))
     if filter_result:
         fr = filter_result
         P.append("<p>筛选：%s，分数 %s%s</p>" % ('<span class="ok">通过</span>' if fr["pass"] else '<span class="bad">未通过</span>',
                                            fr["score"], ("（" + "；".join(_e(x) for x in fr["fails"]) + "）") if fr["fails"] else ""))
+        P.append(_checks_html(fr))
 
     # ---- summary
     P.append("<h2>概要</h2><div class=grid><table>")

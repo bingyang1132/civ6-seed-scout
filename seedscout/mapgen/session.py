@@ -291,6 +291,8 @@ class Session:
         L.set_global("LENIENT", bool(self.lenient))
         w, gi = self.world, self.gi
         reg = lambda name, fn: L.register("_N." + name, fn)
+        if FAST_TRAMPOLINE:     # more C FastNatives, C world kernels for areas.*, C RNG (fastcall.py, PERF.md)
+            reg = fastcall.wrap_registrar(self, reg)
         reg("grid", lambda: (w.W, w.H, w.wrap_x, w.wrap_y))
         reg("print", lambda s: self.prints.append(s))
         reg("unimpl", lambda name, where: self._count(self.unimpl, name, where))
@@ -622,6 +624,14 @@ class Session:
             return sp.get_plot_fertility(i, lua_to_int32(region), bool(check))
         reg("sp_GetPlotFertility", sp_fert)
         reg("sp_GetTotalOceanStartCandidates", lambda water: sp.total_ocean_start_candidates(bool(water)))
+
+        def sp_place_ocean(water, n, *majors):     # (args converted in prelude.lua)
+            r = sp.place_ocean_start_civs(bool(water), lua_to_int32(n), [lua_to_int32(v) for v in majors])
+            self.stage_marks.append(("StartPositioner.PlaceOceanStartCivs -> %d" % r, len(self.rng.trace),
+                                     self._lua_where()))
+            return r
+        reg("sp_PlaceOceanStartCivs", sp_place_ocean)
+        reg("sp_GetOceanStartTile", lambda k: sp.get_ocean_start_tile(lua_to_int32(k)))
 
         # ---- ImprovementBuilder (improvements.py)
         def ib_can_have(i, imp, team):

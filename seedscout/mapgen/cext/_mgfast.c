@@ -86,7 +86,24 @@ static int arena_commit(uintptr_t end)      /* make [a_base, end) and its size-t
     return 1;
 }
 
+/* profiling (set_timing): QueryPerformanceCounter around every dispatch and arena call; off by default */
+static int g_timing;
+static unsigned long long arena_ticks;
+static void *arena_alloc_inner(void *ud, void *ptr, size_t osize, size_t nsize);
+
 static void *arena_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
+{
+    LARGE_INTEGER t0, t1;
+    void *r;
+    if (!g_timing) return arena_alloc_inner(ud, ptr, osize, nsize);
+    QueryPerformanceCounter(&t0);
+    r = arena_alloc_inner(ud, ptr, osize, nsize);
+    QueryPerformanceCounter(&t1);
+    arena_ticks += (unsigned long long)(t1.QuadPart - t0.QuadPart);
+    return r;
+}
+
+static void *arena_alloc_inner(void *ud, void *ptr, size_t osize, size_t nsize)
 {
     (void)ud;
     a_calls++;
@@ -181,7 +198,7 @@ static int lake_max, ocean_min;
 #define FF_NOADJF 32
 #define FF_HAS_ADJ_T 64
 #define FF_HAS_ADJ_F 128
-static int32_t *ff_flags, *ff_mx, *ff_mn, *ff_nwd, *ff_tiles;   /* [nF] */
+static int32_t *ff_flags, *ff_mx, *ff_mn, *ff_nwd, *ff_tiles, *ff_shape;   /* [nF]; shape 1 ZHANGYE_DANXIA, 2 RORAIMA */
 static unsigned char *fm_adj_t, *fm_not_adj_t, *fm_valid_t;     /* [nF*nT] */
 static unsigned char *fm_adj_f;                                 /* [nF*nF] */
 static int32_t *nn_off, *nn_list;                               /* Feature_NotNearFeatures: [nF+1] offsets, list */
@@ -321,7 +338,7 @@ enum {
     K_TERRAIN, K_FEATURE, K_RESOURCE, K_RESCOUNT, K_IMPROVEMENT, K_CONTINENT, K_RESHASH, K_ISWATER, K_ISMOUNTAIN,
     K_ISHILLS, K_ISIMPASSABLE, K_ISNW, K_ISLAKE, K_ISCOASTAL, K_ISADJLAND, K_ISRIVER, K_RIVERADJ, K_RIVERCNT,
     K_WOFRIVER, K_NWOFRIVER, K_NEOFRIVER, K_WOFCLIFF, K_NWOFCLIFF, K_NEOFCLIFF, K_EFLOW, K_SEFLOW, K_SWFLOW,
-    K_ISSTART, K_YIELD, K_CANHAVERES, K_CANHAVEFEAT, NKINDS
+    K_ISSTART, K_YIELD, K_CANHAVERES, K_CANHAVEFEAT, K_PLOTDIST, K_ADJFEAT, K_RNG, NKINDS
 };
 static const char *kind_names[NKINDS] = {
     "GetTerrainType", "GetFeatureType", "GetResourceType", "GetResourceCount", "GetImprovementType",
@@ -329,7 +346,8 @@ static const char *kind_names[NKINDS] = {
     "IsNaturalWonder", "IsLake", "IsCoastalLand", "IsAdjacentToLand", "IsRiver", "IsRiverAdjacent",
     "GetRiverCrossingCount", "IsWOfRiver", "IsNWOfRiver", "IsNEOfRiver", "IsWOfCliff", "IsNWOfCliff",
     "IsNEOfCliff", "GetRiverEFlowDirection", "GetRiverSEFlowDirection", "GetRiverSWFlowDirection",
-    "IsStartingPlot", "GetYield", "rb_CanHaveResource", "tb_CanHaveFeature"
+    "IsStartingPlot", "GetYield", "rb_CanHaveResource", "tb_CanHaveFeature", "map_GetPlotDistance",
+    "tb_GetAdjacentFeatureCount", "tb_GetRandomNumber"
 };
 static unsigned long long kind_fast[NKINDS], kind_slow[NKINDS];
 
@@ -363,17 +381,233 @@ static int plot_dist(int a, int b)
 #define R_NUM 1
 #define R_BOOL 2
 
+/* areas.plot_distance on 64-bit ints; >> on a negative long long is arithmetic (= Python floor) */
+static long long dist1(long long a, long long dy)
+{
+    long long aa = a < 0 ? -a : a, ady = dy < 0 ? -dy : dy;
+    return ((a >= 0) == (dy >= 0)) ? aa + ady : (aa > ady ? aa : ady);
+}
+
+static long long dist_xy(long long x1, long long y1, long long x2, long long y2)
+{
+    long long dx = (x2 - (y2 >> 1)) - (x1 - (y1 >> 1)), dy = y2 - y1, r = dist1(dx, dy), v;
+    if (w_wrapx) {
+        v = dist1(dx - w_W, dy); if (v < r) r = v;
+        v = dist1(dx + w_W, dy); if (v < r) r = v;
+    }
+    return r;
+}
+
+static long long pyfloordiv(long long a, long long b) { long long q = a / b; if ((a % b != 0) && ((a < 0) != (b < 0))) q--; return q; }
+static long long pymod(long long a, long long b) { long long m = a % b; if (m != 0 && ((m < 0) != (b < 0))) m += b; return m; }
+
+static long long dist_idx(long long a, long long b)     /* areas.plot_distance_idx */
+{
+    return dist_xy(pymod(a, w_W), pyfloordiv(a, w_W), pymod(b, w_W), pyfloordiv(b, w_W));
+}
+
+/* rng.lua_to_int32 of one Lua argument of the plain kinds (nil -> 0, boolean -> 0/1, number -> truncation) */
+static int arg_i32(int type, double v) { return type == TNUMBER ? to_i32(v) : (int)v; }
+
+static int g_layout = 1;          /* C layout search for multi-tile CanHaveFeature (set_layout; off = round-3 path) */
+
+/* features._can_have(world, i, f, -1, check_multi=False, ignore_existing=False) on the plain path:
+   -1 = fallback (Python would do something else), else 0/1. Caller has checked chf_ok, !w_wrapy, ensured(). */
+static int chf_eval(int i, int f)
+{
+    const int32_t *ter, *fea, *adj, *lmass;
+    const unsigned char *rmask;
+    int fl, river, coastal, cnt, t, lk, m, d;
+#define RET(e) return (e) ? 1 : 0
+    if (f == -1) return 1;
+    if (!(fea = arr(A_FEATURE)) || !(ter = arr(A_TERRAIN)) || !(adj = arr(A_ADJ)) || !(rmask = arr(A_RIVER_MASK)))
+        return -1;
+        if (fea[i] != -1) RET(0);
+        if (has_key(k_city_center) || has_key(k_wb)) return -1;
+        if ((uint32_t)f >= (uint32_t)nF) RET(0);
+        if (!lm_sync()) return -1;
+        lmass = (const int32_t *)arrs[A_LANDMASS].p;
+        fl = ff_flags[f];
+        cnt = popcount8(rmask[i]);
+        river = cnt > 0;
+        /* coastal = is_coastal_land(i, -1) */
+        {
+            int w0 = is_water_at(ter, i);
+            if (w0 < 0) return -1;
+            coastal = 0;
+            m = ocean_min;
+            if (!w0) {
+                for (d = 0; d < 6; d++) {
+                    int nb = adj[i * 6 + d], k, iw, ii;
+                    if (nb == -1) continue;
+                    iw = is_water_at(ter, nb);
+                    if (iw < 0) return -1;
+                    if (!iw) continue;
+                    ii = is_imp_at(ter, fea, nb);
+                    if (ii < 0) return -1;
+                    if (ii) continue;
+                    if (m <= 0) { coastal = 1; break; }
+                    k = lmass[nb];
+                    if (k != -1) {
+                        if (k < 0 || k >= lm_len) return -1;
+                        if (lm_num[k] >= m) { coastal = 1; break; }
+                    }
+                }
+            }
+        }
+        if ((fl & FF_NOCOAST) && coastal) RET(0);
+        if ((fl & FF_COAST) && !coastal) RET(0);
+        if (fl & FF_NORIVER) {
+            if (cnt > 0) RET(0);
+            for (d = 0; d < 6; d++) { int nb = adj[i * 6 + d]; if (nb != -1 && rmask[nb] != 0) RET(0); }
+        }
+        if (!river && (fl & FF_REQRIVER)) RET(0);
+        lk = is_lake_at(lmass, i);
+        if (lk < 0) return -1;
+        if (lk && !(fl & FF_LAKE)) RET(0);
+        if (fl & FF_NOADJF)
+            for (d = 0; d < 6; d++) { int nb = adj[i * 6 + d]; if (nb != -1 && fea[nb] != -1) RET(0); }
+        if (fl & FF_LAKE)
+            for (d = 0; d < 6; d++) {
+                int nb = adj[i * 6 + d], l2;
+                if (nb == -1) continue;
+                l2 = is_lake_at(lmass, nb);
+                if (l2 < 0) return -1;
+                if (l2) RET(0);
+            }
+        if (ff_mx[f] > 0) {
+            int mx = ff_mx[f], found = 0;
+            SQUARE_BEGIN(i, mx)
+                int iw = is_water_at(ter, p);
+                if (iw < 0) return -1;
+                if (!iw && plot_dist(i, p) <= mx) { found = 1; goto mx_done; }
+            SQUARE_END
+        mx_done:
+            if (!found) RET(0);
+        }
+        if (ff_mn[f] > 1) {
+            int mn = ff_mn[f];
+            SQUARE_BEGIN(i, mn)
+                int iw = is_water_at(ter, p);
+                if (iw < 0) return -1;
+                if (!iw && plot_dist(i, p) < mn) RET(0);
+            SQUARE_END
+        }
+        if (ff_nwd[f] > 0) {
+            int nwd = ff_nwd[f];
+            SQUARE_BEGIN(i, nwd)
+                int fp = fea[p];
+                if (fp >= 0 && fp < nF && f_nw[fp] && plot_dist(i, p) <= nwd) RET(0);
+            SQUARE_END
+        }
+        if (fl & FF_HAS_ADJ_T) {
+            int any = 0;
+            for (d = 0; d < 6 && !any; d++) {
+                int nb = adj[i * 6 + d], tt;
+                if (nb == -1) continue;
+                tt = ter[nb];
+                if (tt >= 0 && tt < nT && fm_adj_t[f * nT + tt]) any = 1;
+            }
+            if (!any) RET(0);
+        }
+        if (fl & FF_HAS_ADJ_F) {
+            int any = 0;
+            for (d = 0; d < 6 && !any; d++) {
+                int nb = adj[i * 6 + d], ff;
+                if (nb == -1) continue;
+                ff = fea[nb];
+                if (ff >= 0 && ff < nF && fm_adj_f[f * nF + ff]) any = 1;
+            }
+            if (!any) RET(0);
+        }
+        for (d = 0; d < 6; d++) {
+            int nb = adj[i * 6 + d], tt;
+            if (nb == -1) continue;
+            tt = ter[nb];
+            if (tt >= 0 && tt < nT && fm_not_adj_t[f * nT + tt]) RET(0);
+        }
+        {
+            int k;
+            for (k = nn_off[f]; k < nn_off[f + 1]; k++) {
+                int af = nn_list[k];
+                if (af == -1) continue;
+                SQUARE_BEGIN(i, avoid_rad)
+                    if (p != i && fea[p] == af && plot_dist(i, p) <= avoid_rad) RET(0);
+                SQUARE_END
+            }
+        }
+        t = ter[i];
+        if (!((uint32_t)t < (uint32_t)nT)) RET(1);
+        if (fm_valid_t[f * nT + t]) RET(1);
+        RET((fl & FF_LAKE) && lk);
+#undef RET
+}
+
+/* features.find_layout success flag for an anchor that already passed chf_eval (direction -1, IgnoreExisting
+   False): shapes of features._shape tried for d = 0..5, every shape plot must exist and pass chf_eval. */
+static int chf_layout(int i, int f)
+{
+    const int32_t *adj = arr(A_ADJ);
+    int tiles = ff_tiles[f], shape = ff_shape[f], d, k;
+    static const int NEXT[6] = {1, 2, 3, 4, 5, 0}, PREV[6] = {5, 0, 1, 2, 3, 4};
+    if (!adj) return -1;
+    if (tiles < 2 || tiles > 4) return 0;
+    for (d = 0; d < 6; d++) {
+        int pl[3], np = 0, ok = 1;
+        /* seq entries: (base, dir); base -1 = anchor, else index into pl */
+        int sb[3], sd[3], ns;
+        if (tiles == 2) { sb[0] = -1; sd[0] = d; ns = 1; }
+        else if (tiles == 3) {
+            if (shape == 1) { sb[0] = -1; sd[0] = d; sb[1] = 0; sd[1] = d; }
+            else { sb[0] = -1; sd[0] = d; sb[1] = -1; sd[1] = NEXT[d]; }
+            ns = 2;
+        } else {
+            if (shape == 2) { sb[0] = -1; sd[0] = d; sb[1] = 0; sd[1] = d; sb[2] = -1; sd[2] = PREV[d]; }
+            else { sb[0] = -1; sd[0] = d; sb[1] = -1; sd[1] = NEXT[d]; sb[2] = 1; sd[2] = d; }
+            ns = 3;
+        }
+        for (k = 0; k < ns; k++) {
+            int b = sb[k] < 0 ? i : pl[sb[k]];
+            if (b == -1) { ok = -2; break; }            /* _shape returns None: direction skipped */
+            pl[np++] = adj[b * 6 + sd[k]];
+        }
+        if (ok == -2) continue;
+        for (k = 0; k < np; k++) {
+            int e;
+            if (pl[k] == -1) { ok = 0; break; }
+            e = chf_eval(pl[k], f);
+            if (e < 0) return -1;
+            if (!e) { ok = 0; break; }
+        }
+        if (ok) return 1;
+    }
+    return 0;
+}
+
 /* nargs/types/vals: Lua arguments (types: lua_type codes). Returns R_* and *out. */
 static int fast_eval(int kind, int nargs, const int *types, const double *vals, double *out)
 {
     const int32_t *ter, *fea;
     int i, v, d;
     double x;
+    if (kind == K_PLOTDIST) {
+        /* session plot_distance(*a): 4 args -> areas.plot_distance(w, *lua_to_int32 each), 2 -> plot_distance_idx,
+           any other count -> W (the native asserts and returns the map width) */
+        if (nargs == 4)
+            *out = (double)dist_xy(arg_i32(types[0], vals[0]), arg_i32(types[1], vals[1]), arg_i32(types[2], vals[2]),
+                                   arg_i32(types[3], vals[3]));
+        else if (nargs == 2)
+            *out = (double)dist_idx(arg_i32(types[0], vals[0]), arg_i32(types[1], vals[1]));
+        else
+            *out = (double)w_W;
+        return R_NUM;
+    }
     if (nargs < 1 || types[0] != TNUMBER) return R_FALLBACK;
     x = vals[0];
     if (!(x > -1.0 && x < (double)w_n)) return R_FALLBACK;      /* int(x) in [0, n); NaN fails */
     i = (int)x;
-    if (kind != K_ISCOASTAL && kind != K_YIELD && kind != K_CANHAVERES && kind != K_CANHAVEFEAT && nargs != 1)
+    if (kind != K_ISCOASTAL && kind != K_YIELD && kind != K_CANHAVERES && kind != K_CANHAVEFEAT && kind != K_ADJFEAT
+        && nargs != 1)
         return R_FALLBACK;
 #define NUM(e) do { *out = (double)(e); return R_NUM; } while (0)
 #define BOOLV(e) do { int b_ = (e); if (b_ < 0) return R_FALLBACK; *out = b_; return R_BOOL; } while (0)
@@ -569,14 +803,28 @@ static int fast_eval(int kind, int nargs, const int *types, const double *vals, 
         t = ter[i];
         BOOLV(t >= 0 && t < nT && vt[r * nT + t]);
     }
+    case K_ADJFEAT: {
+        /* features.get_adjacent_feature_count(w, int(i), lua_to_int32(f)) (session lambda) */
+        const int32_t *adj;
+        int f, c = 0;
+        if (nargs != 2) return R_FALLBACK;
+        f = arg_i32(types[1], vals[1]);
+        if (!(fea = arr(A_FEATURE)) || !(adj = arr(A_ADJ))) return R_FALLBACK;
+        for (d = 0; d < 6; d++) {
+            int nb = adj[i * 6 + d], v;
+            if (nb == -1) continue;
+            v = fea[nb];
+            if (v != -1 && v == f) c++;
+        }
+        NUM(c);
+    }
     case K_CANHAVEFEAT: {
         /* session tb_CanHaveFeature -> features.can_have_feature(w, i, lua_to_int32(f), *extra) -> _can_have.
            Fast only for: arg3 absent / nil / boolean / number (CheckMultiTiled = not truthy(arg3), absent/nil ->
-           False), no city_center_plots / is_world_builder_map attributes, no y wrap, and not (Tiles > 1 and
-           CheckMultiTiled) (layout search stays in Python). */
-        const int32_t *adj, *lmass;
-        const unsigned char *rmask;
-        int f, check, fl, river, coastal, cnt, t, lk, m;
+           False), no city_center_plots / is_world_builder_map attributes, no y wrap. Tiles > 1 with
+           CheckMultiTiled: _can_have(anchor) and find_layout succeed <=> chf_eval(anchor) and chf_layout (the
+           layout search re-tests the anchor without CheckMultiTiled, which covers every other test). */
+        int f, check, v;
         if (!chf_ok || w_wrapy || nargs < 2 || types[1] != TNUMBER) return R_FALLBACK;
         f = to_i32(vals[1]);
         if (nargs >= 3) {
@@ -586,128 +834,14 @@ static int fast_eval(int kind, int nargs, const int *types, const double *vals, 
             else return R_FALLBACK;
         } else check = 0;
         if (!ensured()) return R_FALLBACK;                    /* setters._ensure */
-        if (f == -1) BOOLV(1);
-        if (!(fea = arr(A_FEATURE)) || !(ter = arr(A_TERRAIN)) || !(adj = arr(A_ADJ)) || !(rmask = arr(A_RIVER_MASK)))
-            return R_FALLBACK;
-        if (fea[i] != -1) BOOLV(0);
-        if (has_key(k_city_center) || has_key(k_wb)) return R_FALLBACK;
-        if ((uint32_t)f >= (uint32_t)nF) BOOLV(0);
-        if (!lm_sync()) return R_FALLBACK;
-        lmass = (const int32_t *)arrs[A_LANDMASS].p;
-        fl = ff_flags[f];
-        cnt = popcount8(rmask[i]);
-        river = cnt > 0;
-        /* coastal = is_coastal_land(i, -1) */
-        {
-            int w0 = is_water_at(ter, i);
-            if (w0 < 0) return R_FALLBACK;
-            coastal = 0;
-            m = ocean_min;
-            if (!w0) {
-                for (d = 0; d < 6; d++) {
-                    int nb = adj[i * 6 + d], k, iw, ii;
-                    if (nb == -1) continue;
-                    iw = is_water_at(ter, nb);
-                    if (iw < 0) return R_FALLBACK;
-                    if (!iw) continue;
-                    ii = is_imp_at(ter, fea, nb);
-                    if (ii < 0) return R_FALLBACK;
-                    if (ii) continue;
-                    if (m <= 0) { coastal = 1; break; }
-                    k = lmass[nb];
-                    if (k != -1) {
-                        if (k < 0 || k >= lm_len) return R_FALLBACK;
-                        if (lm_num[k] >= m) { coastal = 1; break; }
-                    }
-                }
-            }
+        v = chf_eval(i, f);
+        if (v < 0) return R_FALLBACK;
+        if (v && check && f >= 0 && f < nF && ff_tiles[f] > 1) {
+            if (has_key(k_wb) || !g_layout) return R_FALLBACK;
+            v = chf_layout(i, f);
+            if (v < 0) return R_FALLBACK;
         }
-        if ((fl & FF_NOCOAST) && coastal) BOOLV(0);
-        if ((fl & FF_COAST) && !coastal) BOOLV(0);
-        if (fl & FF_NORIVER) {
-            if (cnt > 0) BOOLV(0);
-            for (d = 0; d < 6; d++) { int nb = adj[i * 6 + d]; if (nb != -1 && rmask[nb] != 0) BOOLV(0); }
-        }
-        if (!river && (fl & FF_REQRIVER)) BOOLV(0);
-        lk = is_lake_at(lmass, i);
-        if (lk < 0) return R_FALLBACK;
-        if (lk && !(fl & FF_LAKE)) BOOLV(0);
-        if (fl & FF_NOADJF)
-            for (d = 0; d < 6; d++) { int nb = adj[i * 6 + d]; if (nb != -1 && fea[nb] != -1) BOOLV(0); }
-        if (fl & FF_LAKE)
-            for (d = 0; d < 6; d++) {
-                int nb = adj[i * 6 + d], l2;
-                if (nb == -1) continue;
-                l2 = is_lake_at(lmass, nb);
-                if (l2 < 0) return R_FALLBACK;
-                if (l2) BOOLV(0);
-            }
-        if (ff_mx[f] > 0) {
-            int mx = ff_mx[f], found = 0;
-            SQUARE_BEGIN(i, mx)
-                int iw = is_water_at(ter, p);
-                if (iw < 0) return R_FALLBACK;
-                if (!iw && plot_dist(i, p) <= mx) { found = 1; goto mx_done; }
-            SQUARE_END
-        mx_done:
-            if (!found) BOOLV(0);
-        }
-        if (ff_mn[f] > 1) {
-            int mn = ff_mn[f];
-            SQUARE_BEGIN(i, mn)
-                int iw = is_water_at(ter, p);
-                if (iw < 0) return R_FALLBACK;
-                if (!iw && plot_dist(i, p) < mn) BOOLV(0);
-            SQUARE_END
-        }
-        if (ff_nwd[f] > 0) {
-            int nwd = ff_nwd[f];
-            SQUARE_BEGIN(i, nwd)
-                int fp = fea[p];
-                if (fp >= 0 && fp < nF && f_nw[fp] && plot_dist(i, p) <= nwd) BOOLV(0);
-            SQUARE_END
-        }
-        if (fl & FF_HAS_ADJ_T) {
-            int any = 0;
-            for (d = 0; d < 6 && !any; d++) {
-                int nb = adj[i * 6 + d], tt;
-                if (nb == -1) continue;
-                tt = ter[nb];
-                if (tt >= 0 && tt < nT && fm_adj_t[f * nT + tt]) any = 1;
-            }
-            if (!any) BOOLV(0);
-        }
-        if (fl & FF_HAS_ADJ_F) {
-            int any = 0;
-            for (d = 0; d < 6 && !any; d++) {
-                int nb = adj[i * 6 + d], ff;
-                if (nb == -1) continue;
-                ff = fea[nb];
-                if (ff >= 0 && ff < nF && fm_adj_f[f * nF + ff]) any = 1;
-            }
-            if (!any) BOOLV(0);
-        }
-        for (d = 0; d < 6; d++) {
-            int nb = adj[i * 6 + d], tt;
-            if (nb == -1) continue;
-            tt = ter[nb];
-            if (tt >= 0 && tt < nT && fm_not_adj_t[f * nT + tt]) BOOLV(0);
-        }
-        if (ff_tiles[f] > 1 && check) return R_FALLBACK;      /* find_layout */
-        {
-            int k;
-            for (k = nn_off[f]; k < nn_off[f + 1]; k++) {
-                int af = nn_list[k];
-                if (af == -1) continue;
-                SQUARE_BEGIN(i, avoid_rad)
-                    if (p != i && fea[p] == af && plot_dist(i, p) <= avoid_rad) BOOLV(0);
-                SQUARE_END
-            }
-        }
-        t = ter[i];
-        if (!((uint32_t)t < (uint32_t)nT)) BOOLV(1);
-        if (fm_valid_t[f * nT + t]) BOOLV(1);
-        BOOLV((fl & FF_LAKE) && lk);
+        BOOLV(v);
     }
     }
     return R_FALLBACK;
@@ -715,6 +849,338 @@ static int fast_eval(int kind, int nargs, const int *types, const double *vals, 
 #undef BOOLV
 #undef A32
 #undef A8
+}
+
+
+/* ================================================================== RNG (rng.LoggedRandom.get in C) */
+static PyObject *s_seed, *s_calls, *s_trace, *s_ctx, *s_name, *s_rng, *s_native_draws;
+static PyObject *rng_map_obj;      /* session.rng.map, bound by rng_bind (tb_GetRandomNumber fast path) */
+static PyObject *frac_host_obj;    /* nativefrac.NativeFractalHost (frac_rng_hook reads its .rng) */
+
+static int rng_names(void)
+{
+    if (s_seed) return 0;
+    s_seed = PyUnicode_InternFromString("seed"); s_calls = PyUnicode_InternFromString("calls");
+    s_trace = PyUnicode_InternFromString("trace"); s_ctx = PyUnicode_InternFromString("ctx");
+    s_name = PyUnicode_InternFromString("name"); s_rng = PyUnicode_InternFromString("rng");
+    s_native_draws = PyUnicode_InternFromString("native_draws");
+    return (s_seed && s_calls && s_trace && s_ctx && s_name && s_rng && s_native_draws) ? 0 : -1;
+}
+
+/* LoggedRandom.get(num, label) with label already a str (or None):
+     num16 = int(num) & 0xFFFF; seed = (seed*A + C) & MASK; calls += 1; r = ((seed >> 16) * num16) >> 16
+     trace.append((name, int(num), num16, label, r, seed, ctx[-1])); return r
+   Returns r >= 0, or -1 with a Python error set. */
+static long rng_get(PyObject *rng, long long num, PyObject *label)
+{
+    PyObject *so = NULL, *co = NULL, *tr = NULL, *ctx = NULL, *nm = NULL, *last = NULL, *t = NULL, *v;
+    unsigned long long seed;
+    long long calls;
+    unsigned long num16 = (unsigned long)(num & 0xFFFF), r;
+    long ret = -1;
+    if (rng_names() < 0) return -1;
+    if (!(so = PyObject_GetAttr(rng, s_seed))) goto done;
+    seed = PyLong_AsUnsignedLongLongMask(so);
+    if (seed == (unsigned long long)-1 && PyErr_Occurred()) goto done;
+    seed = (seed * 1103515245ULL + 12345ULL) & 0xFFFFFFFFULL;
+    if (!(v = PyLong_FromUnsignedLongLong(seed))) goto done;
+    if (PyObject_SetAttr(rng, s_seed, v) < 0) { Py_DECREF(v); goto done; }
+    Py_DECREF(v);
+    if (!(co = PyObject_GetAttr(rng, s_calls))) goto done;
+    calls = PyLong_AsLongLong(co);
+    if (calls == -1 && PyErr_Occurred()) goto done;
+    if (!(v = PyLong_FromLongLong(calls + 1))) goto done;
+    if (PyObject_SetAttr(rng, s_calls, v) < 0) { Py_DECREF(v); goto done; }
+    Py_DECREF(v);
+    r = (unsigned long)((((seed >> 16) & 0xFFFF) * num16) >> 16);
+    if (!(tr = PyObject_GetAttr(rng, s_trace)) || !(ctx = PyObject_GetAttr(rng, s_ctx)) ||
+        !(nm = PyObject_GetAttr(rng, s_name)))
+        goto done;
+    if (!(last = PySequence_GetItem(ctx, -1))) goto done;
+    t = Py_BuildValue("(OLkOkKO)", nm, num, num16, label, r, seed, last);
+    if (!t) goto done;
+    if (PyList_CheckExact(tr)) {
+        if (PyList_Append(tr, t) < 0) goto done;
+    } else {
+        if (!(v = PyObject_CallMethod(tr, "append", "O", t))) goto done;
+        Py_DECREF(v);
+    }
+    ret = (long)r;
+done:
+    Py_XDECREF(so); Py_XDECREF(co); Py_XDECREF(tr); Py_XDECREF(ctx); Py_XDECREF(nm); Py_XDECREF(last);
+    Py_XDECREF(t);
+    return ret;
+}
+
+/* Replacement target for in the GameCore DLL (nativefrac hook): same as the ctypes callback
+   nativefrac.NativeFractalHost._install_hook.cb: lab = bytes or None; native_draws += 1; rng.get(num, lab). */
+static unsigned short frac_rng_hook(void *this_, unsigned short num, const char *label)
+{
+    PyGILState_STATE g = PyGILState_Ensure();
+    PyObject *rng = NULL, *lab = NULL, *nd = NULL, *nd2 = NULL;
+    long r = -1;
+    (void)this_;
+    if (!frac_host_obj || rng_names() < 0) goto done;
+    if (label) { if (!(lab = PyUnicode_DecodeLatin1(label, (Py_ssize_t)strlen(label), NULL))) goto done; }
+    else lab = Py_NewRef(Py_None);
+    if (!(nd = PyObject_GetAttr(frac_host_obj, s_native_draws))) goto done;
+    {
+        PyObject *one = PyLong_FromLong(1);
+        if (!one) goto done;
+        nd2 = PyNumber_Add(nd, one);
+        Py_DECREF(one);
+        if (!nd2) goto done;
+    }
+    if (PyObject_SetAttr(frac_host_obj, s_native_draws, nd2) < 0) goto done;
+    if (!(rng = PyObject_GetAttr(frac_host_obj, s_rng))) goto done;
+    r = rng_get(rng, (long long)num, lab);
+done:
+    if (r < 0) { PyErr_WriteUnraisable(NULL); r = 0; }
+    Py_XDECREF(rng); Py_XDECREF(lab); Py_XDECREF(nd); Py_XDECREF(nd2);
+    PyGILState_Release(g);
+    return (unsigned short)r;
+}
+
+static PyObject *py_rng_bind(PyObject *self, PyObject *args)
+{
+    PyObject *m, *h;
+    if (!PyArg_ParseTuple(args, "OO", &m, &h)) return NULL;
+    Py_XSETREF(rng_map_obj, m == Py_None ? NULL : Py_NewRef(m));
+    Py_XSETREF(frac_host_obj, h == Py_None ? NULL : Py_NewRef(h));
+    return PyLong_FromVoidPtr((void *)&frac_rng_hook);
+}
+
+/* python-callable LoggedRandom.get(rng, num, label) for tests */
+static PyObject *py_rng_get(PyObject *self, PyObject *args)
+{
+    PyObject *rng, *lab;
+    long long num;
+    long r;
+    if (!PyArg_ParseTuple(args, "OLO", &rng, &num, &lab)) return NULL;
+    r = rng_get(rng, num, lab);
+    if (r < 0) return NULL;
+    return PyLong_FromLong(r);
+}
+
+/* ================================================================== world kernels
+   Python-callable replacements for pure areas.* functions and startpos.Yields.get (installed by fastcall); each
+   computes the plain case from the World's arrays and calls the original Python function for anything else
+   (other world object, non-int arguments, values Python would index negatively / raise on, missing state). */
+enum { KW_IS_WATER, KW_IS_IMPASSABLE, KW_RCC, KW_COASTAL, KW_IS_LAKE, KW_ADJ_LAND, KW_FRESH, KW_XY_RANGE,
+       KW_FIND_SECOND, KW_FIND_WATER, KW_DIST, KW_DIST_IDX, KW_YIELD, NKW };
+static const char *kw_names[NKW] = {"plot_is_water", "plot_is_impassable", "river_crossing_count", "is_coastal_land",
+    "is_lake", "is_adjacent_to_land", "is_fresh_water", "plot_xy_with_range_check", "find_second_continent",
+    "find_water", "plot_distance", "plot_distance_idx", "Yields.get"};
+static const int kw_nint[NKW] = {1, 1, 1, 2, 1, 1, 1, 5, 2, 2, 4, 2, 2};   /* int args after world (YIELD: no world) */
+static unsigned long long kw_fast[NKW], kw_slow[NKW];
+static unsigned char *f_fresh;        /* [nF] Features.AddsFreshWater */
+
+static int k_rcc(const int32_t *ter, const int32_t *adj, int i)    /* areas.river_crossing_count */
+{
+    const unsigned char *rw = arr(A_RIVER_W), *rnw = arr(A_RIVER_NW), *rne = arr(A_RIVER_NE);
+    int w = is_water_at(ter, i), d, cnt = 0;
+    if (!rw || !rnw || !rne || w < 0) return -1;
+    if (w) return 0;
+    for (d = 0; d < 6; d++) {
+        int n = adj[i * 6 + d], v;
+        if (n != -1) { int wn = is_water_at(ter, n); if (wn < 0) return -1; if (wn) continue; }
+        switch (d) {
+        case 0: v = n != -1 && rne[n]; break;
+        case 1: v = rw[i] != 0; break;
+        case 2: v = rnw[i] != 0; break;
+        case 3: v = rne[i] != 0; break;
+        case 4: v = n != -1 && rw[n]; break;
+        default: v = n != -1 && rnw[n]; break;
+        }
+        cnt += v != 0;
+    }
+    return cnt;
+}
+
+static int pidx_xy(long long x, long long y)         /* World.plot_index */
+{
+    if (w_wrapx) x = pymod(x, w_W);
+    if (w_wrapy) y = pymod(y, w_H);
+    if (0 <= x && x < w_W && 0 <= y && y < w_H) return (int)(y * w_W + x);
+    return -1;
+}
+
+static int xy_range(long long x, long long y, long long dx, long long dy, long long r)   /* plot_xy_with_range_check */
+{
+    long long adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy, dist, ny;
+    dist = ((dx ^ dy) >= 0) ? adx + ady : (adx > ady ? adx : ady);
+    if (dist > r) return -1;
+    ny = y + dy;
+    return pidx_xy(x - (y >> 1) + dx + (ny >> 1), ny);
+}
+
+static int k_fresh(const int32_t *ter, const int32_t *fea, const int32_t *adj, int i)   /* areas.is_fresh_water */
+{
+    int v, t, dx, dy, x = i % w_W, y = i / w_W;
+    const int32_t *lmass;
+    v = is_water_at(ter, i); if (v < 0) return -1; if (v) return 0;
+    v = is_imp_at(ter, fea, i); if (v < 0) return -1; if (v) return 0;
+    t = ter[i];
+    if (t >= 0 && t <= 14 && ((0x4924 >> t) & 1)) return 0;
+    v = k_rcc(ter, adj, i); if (v < 0) return -1; if (v > 0) return 1;
+    if (!lm_sync()) return -1;
+    lmass = (const int32_t *)arrs[A_LANDMASS].p;
+    for (dx = -1; dx <= 1; dx++)
+        for (dy = -1; dy <= 1; dy++) {
+            int p = xy_range(x, y, dx, dy, 1), k, f;
+            if (p == -1) continue;
+            k = lmass[p];
+            if (k != -1) {
+                if (k < 0 || k >= lm_len) return -1;
+                if (lm_water[k] && lm_num[k] <= lake_max) return 1;
+            }
+            f = fea[p];
+            if (f >= 0) { if (f >= nF) return -1; if (f_fresh[f]) return 1; }
+        }
+    return 0;
+}
+
+typedef struct { PyObject_HEAD int kind; PyObject *fallback, *world, *wdict; } WorldKernel;
+static PyTypeObject WorldKernelType;
+
+static PyObject *wk_call(PyObject *self, PyObject *args, PyObject *kw)
+{
+    WorldKernel *k = (WorldKernel *)self;
+    Py_ssize_t n = PyTuple_GET_SIZE(args), off = (k->kind == KW_YIELD) ? 0 : 1, j;
+    long long a[6];
+    int nint = kw_nint[k->kind], res = -1, isbool = 1, fresh = 0;
+    const int32_t *ter, *fea, *adj;
+    if (kw && PyDict_GET_SIZE(kw)) goto slow;
+    if (!w_dict || k->wdict != w_dict) goto slow;
+    if (off && (n < 1 || PyTuple_GET_ITEM(args, 0) != k->world)) goto slow;
+    if (k->kind == KW_COASTAL) { if (n != 2 && n != 3) goto slow; }
+    else if (k->kind == KW_FIND_WATER) { if (n != 3 && n != 4) goto slow; }
+    else if (n != off + nint) goto slow;
+    for (j = off; j < n; j++) {
+        PyObject *o = PyTuple_GET_ITEM(args, j);
+        int ov = 0;
+        if (k->kind == KW_FIND_WATER && j == 3) {       /* bf = not (fresh is None or fresh is False) */
+            if (o == Py_None || o == Py_False) fresh = 0; else if (o == Py_True) fresh = 1; else goto slow;
+            continue;
+        }
+        if (!PyLong_CheckExact(o)) goto slow;
+        a[j - off] = PyLong_AsLongLongAndOverflow(o, &ov);
+        if (ov || (a[j - off] == -1 && PyErr_Occurred())) { PyErr_Clear(); goto slow; }
+        if (a[j - off] > (1LL << 40) || a[j - off] < -(1LL << 40)) goto slow;
+    }
+    if (k->kind == KW_COASTAL && n == 2) a[1] = 0;
+    if (!(ter = arr(A_TERRAIN)) || !(fea = arr(A_FEATURE)) || !(adj = arr(A_ADJ))) goto slow;
+    if (k->kind != KW_XY_RANGE && k->kind != KW_DIST && k->kind != KW_DIST_IDX && (a[0] < 0 || a[0] >= w_n))
+        goto slow;
+    switch (k->kind) {
+    case KW_IS_WATER: res = is_water_at(ter, (int)a[0]); break;
+    case KW_IS_IMPASSABLE: res = is_imp_at(ter, fea, (int)a[0]); break;
+    case KW_RCC: res = k_rcc(ter, adj, (int)a[0]); isbool = 0; break;
+    case KW_COASTAL: case KW_IS_LAKE: case KW_ADJ_LAND: case KW_YIELD: {
+        int types[2] = {TNUMBER, TNUMBER}, kind, r;
+        double vals[2] = {(double)a[0], (double)(k->kind == KW_COASTAL || k->kind == KW_YIELD ? a[1] : 0)}, out;
+        if ((k->kind == KW_COASTAL || k->kind == KW_YIELD) && (a[1] < INT32_MIN || a[1] > INT32_MAX)) goto slow;
+        kind = k->kind == KW_COASTAL ? K_ISCOASTAL : k->kind == KW_IS_LAKE ? K_ISLAKE : k->kind == KW_ADJ_LAND ?
+            K_ISADJLAND : K_YIELD;
+        r = fast_eval(kind, (k->kind == KW_COASTAL || k->kind == KW_YIELD) ? 2 : 1, types, vals, &out);
+        if (r == R_FALLBACK) goto slow;
+        res = (int)out;
+        isbool = r == R_BOOL;
+        break;
+    }
+    case KW_FRESH: res = k_fresh(ter, fea, adj, (int)a[0]); break;
+    case KW_XY_RANGE: res = xy_range(a[0], a[1], a[2], a[3], a[4]); isbool = 0; break;
+    case KW_DIST: kw_fast[k->kind]++; return PyLong_FromLongLong(dist_xy(a[0], a[1], a[2], a[3]));
+    case KW_DIST_IDX: kw_fast[k->kind]++; return PyLong_FromLongLong(dist_idx(a[0], a[1]));
+    case KW_FIND_SECOND: {
+        int i = (int)a[0], c, wv, x = i % w_W, y = i / w_W;
+        long long r = a[1], dx, dy;
+        const int32_t *cont = arr(A_CONTINENT);
+        if (!cont || r > 1000) goto slow;
+        c = cont[i];
+        wv = is_water_at(ter, i);
+        if (wv < 0) goto slow;
+        res = 0;
+        if (wv || c == -1) break;
+        for (dx = -r; dx <= r && !res; dx++)
+            for (dy = -r; dy <= r; dy++) {
+                int p = xy_range(x, y, dx, dy, r), pw;
+                if (p == -1) continue;
+                pw = is_water_at(ter, p);
+                if (pw < 0) goto slow;
+                if (!pw && cont[p] != c) { res = 1; break; }
+            }
+        break;
+    }
+    case KW_FIND_WATER: {
+        int i = (int)a[0], x = i % w_W, y = i / w_W;
+        long long r = a[1], dx, dy;
+        if (r > 1000) goto slow;
+        res = 0;
+        for (dx = -r; dx <= r && !res; dx++)
+            for (dy = -r; dy <= r; dy++) {
+                int p = xy_range(x, y, dx, dy, r), v;
+                if (p == -1) continue;
+                if (fresh) {
+                    int f;
+                    v = k_fresh(ter, fea, adj, p);
+                    if (v < 0) goto slow;
+                    if (!v) continue;
+                    f = fea[p];
+                    if (f >= nF) goto slow;
+                    if (f < 0 || !f_nw[f]) { res = 1; break; }
+                } else {
+                    v = is_water_at(ter, p);
+                    if (v < 0) goto slow;
+                    if (v) { res = 1; break; }
+                }
+            }
+        break;
+    }
+    }
+    if (res < 0 && k->kind != KW_XY_RANGE) goto slow;
+    kw_fast[k->kind]++;
+    if (isbool) return PyBool_FromLong(res);
+    return PyLong_FromLong(res);
+slow:
+    kw_slow[k->kind]++;
+    return PyObject_Call(k->fallback, args, kw);
+}
+
+static void wk_dealloc(PyObject *self)
+{
+    WorldKernel *k = (WorldKernel *)self;
+    Py_XDECREF(k->fallback); Py_XDECREF(k->world); Py_XDECREF(k->wdict);
+    Py_TYPE(self)->tp_free(self);
+}
+
+static PyTypeObject WorldKernelType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_mgfast.WorldKernel",
+    .tp_basicsize = sizeof(WorldKernel),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_call = wk_call,
+    .tp_dealloc = wk_dealloc,
+};
+
+/* kernel(name, python_fallback, world, world_dict) -> WorldKernel (world None for Yields.get) */
+static PyObject *py_kernel(PyObject *self, PyObject *args)
+{
+    const char *name;
+    PyObject *fb, *w, *wd;
+    WorldKernel *o;
+    int k;
+    if (!PyArg_ParseTuple(args, "sOOO", &name, &fb, &w, &wd)) return NULL;
+    for (k = 0; k < NKW; k++)
+        if (strcmp(kw_names[k], name) == 0) break;
+    if (k == NKW) { PyErr_Format(PyExc_KeyError, "no world kernel %s", name); return NULL; }
+    o = PyObject_New(WorldKernel, &WorldKernelType);
+    if (!o) return NULL;
+    o->kind = k;
+    o->fallback = Py_NewRef(fb);
+    o->world = Py_NewRef(w);
+    o->wdict = Py_NewRef(wd);
+    return (PyObject *)o;
 }
 
 /* FastNative object: callable from Python (for tests) and recognised by dispatch */
@@ -815,13 +1281,13 @@ static PyObject *py_world_setup(PyObject *self, PyObject *args)
     GI("yields_ok", yields_ok) GI("nRH", nRH) GI("chf_ok", chf_ok) GI("nNN", nNN) GI("avoid_rad", avoid_rad)
     GI("H", w_H) GI("wrap_x", w_wrapx) GI("wrap_y", w_wrapy)
     GB("t_water", t_water, nT) GB("t_hills", t_hills, nT) GB("t_imp", t_imp, nT)
-    GB("f_imp", f_imp, nF) GB("f_nw", f_nw, nF) GB("f_nores", f_nores, nF) GB("f_dbl", f_dbl, nF)
+    GB("f_imp", f_imp, nF) GB("f_nw", f_nw, nF) GB("f_fresh", f_fresh, nF) GB("f_nores", f_nores, nF) GB("f_dbl", f_dbl, nF)
     GB("r_noriver", r_noriver, nR) GB("r_lake", r_lake, nR) GB("r_reqriver", r_reqriver, nR)
     GB("r_adjland", r_adjland, nR) GB("r_hash", r_hash, nR * 4)
     GB("rh_keys", rh_keys, nRH * 4) GB("rh_vals", rh_vals, nRH * 4)
     GB("vf", vf, nR * nF) GB("vt", vt, nR * nT)
     GB("ff_flags", ff_flags, nF * 4) GB("ff_mx", ff_mx, nF * 4) GB("ff_mn", ff_mn, nF * 4) GB("ff_nwd", ff_nwd, nF * 4)
-    GB("ff_tiles", ff_tiles, nF * 4) GB("fm_adj_t", fm_adj_t, nF * nT) GB("fm_not_adj_t", fm_not_adj_t, nF * nT)
+    GB("ff_tiles", ff_tiles, nF * 4) GB("ff_shape", ff_shape, nF * 4) GB("fm_adj_t", fm_adj_t, nF * nT) GB("fm_not_adj_t", fm_not_adj_t, nF * nT)
     GB("fm_valid_t", fm_valid_t, nF * nT) GB("fm_adj_f", fm_adj_f, nF * nF)
     GB("nn_off", nn_off, (nF + 1) * 4) GB("nn_list", nn_list, nNN * 4)
     GB("ty", ty, nT * nY * 4) GB("fy", fy, nF * nY * 4) GB("ry", ry, nR * nY * 4) GB("fadj", fadj, nF * nY * 4)
@@ -913,7 +1379,33 @@ static int push_string(void *L, PyObject *x, StackObj *so)
     return 0;
 }
 
+static unsigned long long slot_calls[NSLOTS], slot_ticks[NSLOTS], slot_fast[NSLOTS], slot_fast_ticks[NSLOTS];
+static unsigned long long outer_ticks;     /* time in dispatch at nesting depth 0 */
+static int t_depth, last_fast;
+static int dispatch_inner(void *L, int k);
+
 static int dispatch(void *L, int k)
+{
+    LARGE_INTEGER t0, t1;
+    unsigned long long dt;
+    int r;
+    if (!g_timing) return dispatch_inner(L, k);
+    QueryPerformanceCounter(&t0);
+    t_depth++;
+    last_fast = 0;
+    r = dispatch_inner(L, k);
+    t_depth--;
+    QueryPerformanceCounter(&t1);
+    dt = (unsigned long long)(t1.QuadPart - t0.QuadPart);
+    slot_calls[k]++;
+    slot_ticks[k] += dt;
+    if (last_fast) { slot_fast[k]++; slot_fast_ticks[k] += dt; }
+    if (t_depth == 0) outer_ticks += dt;
+    last_fast = 0;
+    return r;
+}
+
+static int dispatch_inner(void *L, int k)
 {
     PyGILState_STATE g = PyGILState_Ensure();
     PyObject *args = NULL, *res = NULL, *tup = NULL, *fnobj = slot_fn[k];
@@ -922,7 +1414,35 @@ static int dispatch(void *L, int k)
     StackObj so;
     n_calls++;
     n = h_gettop(L);
-    if (Py_IS_TYPE(fnobj, &FastNativeType)) {
+    if (Py_IS_TYPE(fnobj, &FastNativeType) && ((FastNative *)fnobj)->kind == K_RNG) {
+        /* session get_random_number(mx, label) -> self.rng.map.get(lua_to_int32(mx), label) for (number, string):
+           the label as hks.to_py reads it (lua_tolstring, utf-8 str, else bytes -> LoggedRandom decodes latin-1) */
+        FastNative *fn = (FastNative *)fnobj;
+        if (rng_map_obj && n == 2 && L == main_L && h_type(L, 1) == TNUMBER && h_type(L, 2) == TSTRING) {
+            double v = h_tonumber(L, 1);
+            size_t len = 0;
+            const char *p = h_tolstring(L, 2, &len);
+            PyObject *lab = PyUnicode_DecodeUTF8(p, (Py_ssize_t)len, NULL);
+            long r;
+            if (!lab && PyErr_ExceptionMatches(PyExc_UnicodeDecodeError)) {
+                PyErr_Clear();
+                lab = PyUnicode_DecodeLatin1(p, (Py_ssize_t)len, NULL);
+            }
+            if (!lab) goto fail;
+            r = rng_get(rng_map_obj, (long long)to_i32(v), lab);
+            Py_DECREF(lab);
+            if (r < 0) goto fail;
+            kind_fast[K_RNG]++;
+            h_settop(L, 0);
+            h_pushboolean(L, &so, 1);
+            h_pushnumber(L, (double)r);
+            last_fast = 1;
+            PyGILState_Release(g);
+            return 2;
+        }
+        kind_slow[K_RNG]++;
+        fnobj = fn->fallback;
+    } else if (Py_IS_TYPE(fnobj, &FastNativeType)) {
         FastNative *fn = (FastNative *)fnobj;
         int types[4], ok = n <= 4;
         double vals[4], out;
@@ -941,6 +1461,7 @@ static int dispatch(void *L, int k)
                 h_pushboolean(L, &so, 1);
                 if (r == R_NUM) h_pushnumber(L, out);
                 else h_pushboolean(L, &so, out != 0);
+                last_fast = 1;
                 PyGILState_Release(g);
                 return 2;
             }
@@ -1069,6 +1590,16 @@ static PyObject *py_stats(PyObject *self, PyObject *noargs)
         }
     PyDict_SetItemString(d, "natives_fast_slow", kf);
     Py_DECREF(kf);
+    kf = PyDict_New();
+    if (!kf) return NULL;
+    for (k = 0; k < NKW; k++)
+        if (kw_fast[k] || kw_slow[k]) {
+            PyObject *v = Py_BuildValue("(KK)", kw_fast[k], kw_slow[k]);
+            PyDict_SetItemString(kf, kw_names[k], v);
+            Py_XDECREF(v);
+        }
+    PyDict_SetItemString(d, "kernels_fast_slow", kf);
+    Py_DECREF(kf);
     {
         PyObject *v;
         v = PyLong_FromUnsignedLongLong(n_calls); PyDict_SetItemString(d, "calls", v); Py_XDECREF(v);
@@ -1078,7 +1609,50 @@ static PyObject *py_stats(PyObject *self, PyObject *noargs)
     return d;
 }
 
+static PyObject *py_set_layout(PyObject *self, PyObject *arg)
+{
+    g_layout = PyObject_IsTrue(arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_set_timing(PyObject *self, PyObject *arg)
+{
+    g_timing = PyObject_IsTrue(arg);
+    Py_RETURN_NONE;
+}
+
+/* timing() -> {"freq", "arena_ticks", "outer_ticks", "slots": [(calls, ticks, fast_calls, fast_ticks)]} */
+static PyObject *py_timing(PyObject *self, PyObject *noargs)
+{
+    LARGE_INTEGER f;
+    PyObject *l = PyList_New(n_slots), *d;
+    int k;
+    if (!l) return NULL;
+    for (k = 0; k < n_slots; k++)
+        PyList_SET_ITEM(l, k, Py_BuildValue("(KKKK)", slot_calls[k], slot_ticks[k], slot_fast[k], slot_fast_ticks[k]));
+    QueryPerformanceFrequency(&f);
+    d = Py_BuildValue("{s:K,s:K,s:K,s:N}", "freq", (unsigned long long)f.QuadPart, "arena_ticks", arena_ticks,
+                      "outer_ticks", outer_ticks, "slots", l);
+    return d;
+}
+
+/* timing_totals() -> (outer_ticks, fast_ticks, fast_calls, calls, arena_ticks, arena_calls) */
+static PyObject *py_timing_totals(PyObject *self, PyObject *noargs)
+{
+    unsigned long long ft = 0, fc = 0, c = 0;
+    int k;
+    for (k = 0; k < n_slots; k++) { ft += slot_fast_ticks[k]; fc += slot_fast[k]; c += slot_calls[k]; }
+    return Py_BuildValue("(KKKKKK)", outer_ticks, ft, fc, c, arena_ticks, a_calls);
+}
+
 static PyMethodDef methods[] = {
+    {"kernel", py_kernel, METH_VARARGS, "kernel(name, fallback, world, world_dict) -> WorldKernel"},
+    {"rng_bind", py_rng_bind, METH_VARARGS, "rng_bind(map_rng, frac_host) -> address of the CvRandom::get hook"},
+    {"rng_get", py_rng_get, METH_VARARGS, "rng_get(rng, num, label) = LoggedRandom.get in C"},
+    {"timing_totals", py_timing_totals, METH_NOARGS, "(outer_ticks, fast_ticks, fast_calls, calls, arena_ticks, arena_calls)"},
+    {"set_layout", py_set_layout, METH_O, "set_layout(on): C layout search for multi-tile CanHaveFeature"},
+    {"set_timing", py_set_timing, METH_O, "set_timing(on): QueryPerformanceCounter around dispatch / arena calls"},
+    {"timing", py_timing, METH_NOARGS, "per-slot call counts and ticks (set_timing)"},
     {"arena_create", py_arena_create, METH_VARARGS, "arena_create(base, size) -> address of the lua_Alloc"},
     {"arena_info", py_arena_info, METH_NOARGS, "(base, size, top, calls)"},
     {"setup", py_setup, METH_VARARGS, "setup(api_addrs, main_L, to_py, push, err_marker)"},
@@ -1093,6 +1667,6 @@ static struct PyModuleDef mod = {PyModuleDef_HEAD_INIT, "_mgfast", NULL, -1, met
 
 PyMODINIT_FUNC PyInit__mgfast(void)
 {
-    if (PyType_Ready(&FastNativeType) < 0) return NULL;
+    if (PyType_Ready(&FastNativeType) < 0 || PyType_Ready(&WorldKernelType) < 0) return NULL;
     return PyModule_Create(&mod);
 }

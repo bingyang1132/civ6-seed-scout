@@ -147,6 +147,10 @@ def cmp_info_fert_desc(a, b):     # quick_sort comparator  [native]
     return a[2] > b[2]
 
 
+def cmp_ocean_dist_desc(a, b):    # quick_sort (pair<int plot, int dist>) comparator: signed +4 >  [native]
+    return a[1] > b[1]
+
+
 # subdivision table of SubdivideRegion: divisions -> (ways, divisions of each part)  [read]
 _SUBDIV = {2: (2, 1), 3: (3, 1), 4: (2, 2), 5: (3, 2), 6: (3, 2), 7: (2, 4), 8: (2, 4), 9: (3, 3),
            10: (3, 4), 11: (3, 4), 12: (3, 4), 13: (2, 8), 14: (2, 8), 15: (2, 8), 16: (2, 8),
@@ -162,6 +166,7 @@ class StartPositioner:
         self.minor = []
         self.num_majors = 0
         self.start_map = {}           # plot -> (type, player); iterate sorted (eastl::map<int>)
+        self.ocean_starts = []        # vector<int> (PlaceOceanStartCivs appends, GetOceanStartTile reads)
         self.player_cfg_start = {}    # player -> plot (Configuration start position, SetPlayerStartPositionConfig)
         self.start_era_type = start_era_type
         self.events = events if events is not None else []
@@ -232,6 +237,7 @@ class StartPositioner:
         self.major = []
         self.minor = []
         self.start_map = {}
+        self.ocean_starts = []
         self._load_params()
 
     # ------------------------------------------------------------------ fertility core
@@ -693,6 +699,97 @@ class StartPositioner:
             else:
                 run = 0
         return cnt
+
+    # ------------------------------------------------------------------ ocean starts
+    OCEAN_K = 3          # (static, never written: same constant as GetTotalOceanStartCandidates)
+    OCEAN_TERRAIN = 16   # hard-coded terrain index compared at (TERRAIN_OCEAN in every DB seen)
+
+    def _crem(self, a, b):
+        return a - b * cdiv(a, b)
+
+    def find_nearest_civ(self, c, majors, chosen):
+        """FindNearestCiv: min(INT_MAX, GetPlotDistance(c, p) for p in majors, then chosen), with
+        x = p % W, y = p / W in C semantics (glue-provided values are not range-checked).  [read; N via
+        selftest_native ocean]"""
+        W = self.w.W
+        x1, y1 = self._crem(c, W), cdiv(c, W)
+        best = 0x7FFFFFFF
+        for lst in (majors, chosen):
+            for p in lst:
+                d = areas.plot_distance(self.w, x1, y1, self._crem(p, W), cdiv(p, W))
+                if d < best:
+                    best = d
+        return best
+
+    def place_ocean_start_civs(self, water_map, n, majors):
+        """PlaceOceanStartCivs.  [read; N via selftest_native ocean]
+        1. k = 3, water map: 1 if not (1 < 3-2) else 3-2 (= 1).  Candidates: plots in index order
+           with terrain 16 and no feature; a run counter of consecutive such indices (rows wrap into each other);
+           every plot after the first 2k of a run pushes (GetIndex - k).
+        2. picked = []; if n > 0: repeat { if k < 0 break; for every candidate c: every (dx, dy) in [-k, k]^2
+           (dx outer) with GetPlotFromDeltaWithRangeCheck(c, dx, dy, k) (areas.plot_xy_with_range_check)
+           non-NULL must be terrain 16 with no feature -> picked.push(c);  k -= 1 } while len(picked) < n.
+           picked is NOT cleared between k values: candidates passing at several k appear several times.
+        3. result = []; loop: if len(picked) < n or len(result) >= n: append result, return len(result).
+           Else pairs (c, FindNearestCiv(c, majors, result)) for every c in picked; eastl quick_sort by
+           distance DESC (signed, cmp a.d > b.d at +4); result.push(first pair's plot).  picked is copied and
+           re-pushed unchanged (no removal).  So: fewer picked than n -> 0 placed."""
+        w = self.w
+        K = self.OCEAN_K
+        k = K
+        if water_map:
+            k = K - 2 if 1 < K - 2 else 1
+        terr, feat = w.terrain, w.feature
+        OT = self.OCEAN_TERRAIN
+        cand = []
+        run = 0
+        for i in range(w.n):
+            if int(terr[i]) == OT and int(feat[i]) == -1:
+                run += 1
+                if k * 2 < run:
+                    cand.append(i - k)
+            else:
+                run = 0
+        picked = []
+        if n > 0:
+            W = w.W
+            while True:
+                if k < 0:
+                    break
+                for c in cand:
+                    x, y = c % W, c // W
+                    ok = True
+                    for dx in range(-k, k + 1):
+                        if not ok:
+                            break
+                        for dy in range(-k, k + 1):
+                            if not ok:
+                                break
+                            q = areas.plot_xy_with_range_check(w, x, y, dx, dy, k)
+                            if q != -1 and (int(terr[q]) != OT or int(feat[q]) != -1):
+                                ok = False
+                    if ok:
+                        picked.append(c)
+                k -= 1
+                if not len(picked) < n:
+                    break
+        result = []
+        while True:
+            if len(picked) < n or n <= len(result):
+                self.ocean_starts.extend(result)
+                self.events.append(("PlaceOceanStartCivs", bool(water_map), n, list(majors), len(cand),
+                                    len(picked), list(result)))
+                return len(result)
+            pairs = [[c, self.find_nearest_civ(c, majors, result)] for c in picked]
+            quick_sort(pairs, cmp_ocean_dist_desc)
+            result.append(pairs[0][0])
+
+    def get_ocean_start_tile(self, k):
+        """GetOceanStartTile: luaL_checkinteger as uint, [k] with NO bounds check (we raise)."""
+        if not 0 <= k < len(self.ocean_starts):
+            raise RuntimeError(f"StartPositioner.GetOceanStartTile({k}): native reads outside the ocean-start "
+                               f"vector (size {len(self.ocean_starts)})")
+        return self.ocean_starts[k]
 
     # ------------------------------------------------------------------ start positions [read]
     def get_start_position(self, info):

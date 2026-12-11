@@ -346,7 +346,103 @@ def analyze(ctx, player=None, key_city_states=(), radius=PREVIEW_RADIUS):
     out["industry"] = industry_section(ctx, c)
     out["strategic_near"] = strategic_near(ctx, c)
     out["plot_counts"] = plot_counts(ctx, c)
+    out["world"] = world_section(ctx, c, out)
     return out
+
+
+# ---------------------------------------------------------------- rule-evaluation table ("world")
+WORLD_RADIUS = 15        # plot-based rules (filters.py) look at most this far; also the stored probe's radius
+# plot flag bits (world["plots"][k][4]); entity flag bits use the reach subset (WALK .. FOREIGN)
+F_LAKE, F_SEA, F_OCEAN, F_RIVER, F_FRESH, F_HILLS, F_MOUNTAIN, F_IMPASS = 1, 2, 4, 8, 16, 32, 64, 128
+F_WALK, F_LANDMASS, F_CONTINENT, F_FOREIGN, F_GOODY, F_LAND = 256, 512, 1024, 2048, 4096, 8192
+WATER_BITS = {"lake": F_LAKE, "sea": F_SEA, "ocean": F_OCEAN}
+YIELD_KEYS = tuple(y.replace("YIELD_", "").lower() for y in YIELDS)   # food production gold science culture faith
+
+
+def _reach_flags(ctx, center, i):
+    """WALK / LANDMASS / CONTINENT / FOREIGN bits of plot i relative to the start plot `center`."""
+    md = ctx.md
+    f = 0
+    if ctx.water[i]:
+        return f
+    if ctx.walk_comp[i] != -1 and ctx.walk_comp[i] == ctx.walk_comp[center]:
+        f |= F_WALK
+    if ctx.land_comp[i] != -1 and ctx.land_comp[i] == ctx.land_comp[center]:
+        f |= F_LANDMASS
+    if md.continent[i] is not None:
+        f |= F_CONTINENT if md.continent[i] == md.continent[center] else F_FOREIGN
+    return f
+
+
+def world_section(ctx, center, a, radius=WORLD_RADIUS):
+    """Compact, self-contained table the rule evaluator (filters.py) works on; the same structure is stored
+    per map (filters.encode_probe) so rules can be re-evaluated later without regenerating the map.
+      plots:   [[dist, terrain, feature, resource, flags, food, production, gold, science, culture, faith], ...]
+               every plot within `radius` rings (ring order); yields = approximate visible yields (ctx.yields);
+               flags = F_* bits (water class, river edge, fresh water, hills, mountain, impassable, reach bits
+               relative to the start, goody hut, land)
+      res:     {resource: {"class": bonus|luxury|strategic|artifact, "usages": [HID usage keys], "hidden": bool}}
+               for every resource type present in `plots`
+      ents:    {"cs": [[dist, civ, category, flags]], "major": [[dist, civ, "", flags]],
+                "wonder": [[dist, feature, "", flags]], "goody": [[dist, "", "", flags]]}   whole map
+      nearest: global nearest distances {"sea", "ocean", "lake", "salt", "foreign", "river"} (None = none)
+      start:   {"walk_region", "landmass"} sizes;  usages: whether the DB has HID usage data"""
+    md, R, g = ctx.md, ctx.rules, ctx.g
+    U = ctx.usages
+    plots, res = [], {}
+    for (i, dist, _dq, _dr) in g.within(center, radius):
+        f = _reach_flags(ctx, center, i)
+        if ctx.water[i]:
+            f |= WATER_BITS.get(ctx.wclass[i], 0)
+        else:
+            f |= F_LAND
+            if ctx.river_edges(i):
+                f |= F_RIVER
+            if ctx.fresh_water(i):
+                f |= F_FRESH
+        if ctx.hills[i]:
+            f |= F_HILLS
+        if ctx.mountain[i]:
+            f |= F_MOUNTAIN
+        if ctx.impass[i]:
+            f |= F_IMPASS
+        if md.improvement[i] and "GOODY" in md.improvement[i]:
+            f |= F_GOODY
+        r = md.resource[i]
+        if r and r not in res:
+            res[r] = {"class": (R.resource_class(r) or "").replace("RESOURCECLASS_", "").lower(),
+                      "usages": list(U.res_cats.get(r) or []), "hidden": R.resource_reveal(r) is not None}
+        y = ctx.yields(i)
+        plots.append([dist, md.terrain[i], md.feature[i], r, f] + [int(y.get(k, 0)) for k in YIELDS])
+
+    def ent(rows, kind):
+        out = []
+        for e in rows:
+            p = e.get("plot")
+            if p is None:
+                p = e["y"] * md.W + e["x"] if "x" in e else -1
+            if p is None or p < 0:
+                continue
+            typ = e.get("civ") if kind in ("cs", "major") else e.get("feature", "")
+            f = _reach_flags(ctx, center, p)
+            if kind == "wonder":   # wonder tiles are often impassable (or water): reachable = a neighbour is
+                nb = 0
+                for j in ctx.g.adj[p]:
+                    if j != -1:
+                        nb |= _reach_flags(ctx, center, j)
+                f |= nb & (F_WALK | (0 if f else F_LANDMASS | F_CONTINENT | F_FOREIGN))
+            out.append([e["dist"], typ or "", e.get("category") or "", f])
+        return out
+
+    w, c = a["water"], a["continents"]
+    return {"v": 1, "radius": radius, "plots": plots, "res": res,
+            "ents": {"cs": ent(a["city_states"], "cs"), "major": ent(a["majors"], "major"),
+                     "wonder": ent(a["natural_wonders"], "wonder"), "goody": ent(a["goody_huts"], "goody")},
+            "nearest": {"sea": w["nearest_sea"], "ocean": w["nearest_ocean"], "lake": w["nearest_lake"],
+                        "salt": w["nearest_saltwater"], "river": w["nearest_river"],
+                        "foreign": c["nearest_foreign"]["dist"] if c["nearest_foreign"] else None},
+            "start": {"walk_region": a["start"]["walk_region_size"], "landmass": a["start"]["landmass_size"]},
+            "usages": bool(U.available)}
 
 
 def plot_counts(ctx, center, radius=INDUSTRY_RADIUS):

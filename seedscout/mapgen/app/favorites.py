@@ -8,8 +8,10 @@ item = {
   "note":     str (<= 2000)          "tags": [str (<= 30)] (<= 20)
   "setup":    {"script", "script_zh", "size", "size_zh", "majors", "city_states", "human", "human_zh",
                "map_seed", "game_seed", "post_mods", "key_city_states"}   everything needed to regenerate the map
-  "filter":   the request form's filter ({"require", "key_city_states", "score"}) or null; only used for the
-              verdict / highlighting in a regenerated report
+  "filter":   the request form's filter that found the map, for information and for the verdict of a regenerated
+              report: version 2 {"version": 2, "rules", "key_city_states"} (older items: version 1 {"require",
+              "key_city_states", "score"}, converted when used); null for share-code imports (share codes do not
+              carry rules: requirement sets are shared separately as "SR1:" codes, app/filterspec.py)
   "result":   {"civ_zh", "leader_zh", "score", "status", "fails", "metrics"}   as shown when it was saved
   "fingerprint": gameplay-DB fingerprint (hidmeta.fingerprint) when saved
   "origin":   {"run_id", "tag"} | null     the run it came from (its map may be deleted later)
@@ -154,7 +156,7 @@ def clean_setup(s):
 
 def _clean_json_value(v, depth=0):
     """Plain JSON data only (dict / list / str / number / bool / null), bounded depth and size."""
-    if depth > 6:
+    if depth > 10:      # a version-2 filter: filter > rules > group > any > rule > sel > types > str
         raise FavError("数据嵌套过深")
     if v is None or isinstance(v, (bool, int, float)):
         if isinstance(v, float) and v != v:

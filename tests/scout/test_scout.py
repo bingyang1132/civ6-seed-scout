@@ -311,7 +311,7 @@ class RealOutput(unittest.TestCase):
                 self.assertEqual(a2[k], self.a[k], k)
 
     def test_filter(self):
-        spec = filters.load_spec(None)
+        spec = {"score": dict(filters.DEFAULT_SCORE)}   # legacy (version 1) spec
         spec["require"] = {"key_cs_within": 20, "fresh_water": True, "sea_within": 9}
         ev = filters.evaluate(self.a, spec)
         self.assertTrue(ev["pass"], ev["fails"])
@@ -340,7 +340,7 @@ class RealOutput(unittest.TestCase):
         self.assertIn("CONSTRUCTION", U.res_cats["RESOURCE_IRON"])
 
     def test_wonder_and_strategic_filters(self):
-        spec = filters.load_spec(None)
+        spec = {"score": dict(filters.DEFAULT_SCORE)}   # legacy (version 1) spec
         nw = self.a["natural_wonders"]
         self.assertEqual(len({e["feature"] for e in nw}), len(nw))          # multi-tile wonders once
         near = nw[0]
@@ -369,7 +369,7 @@ class RealOutput(unittest.TestCase):
             mt = sum(1 for i in ring if self.md.terrain[i].endswith("_MOUNTAIN"))
             self.assertEqual(A.count_within(self.a, "fresh_water", n), fw)
             self.assertEqual(A.count_within(self.a, "mountain", n), mt)
-        spec = filters.load_spec(None)
+        spec = {"score": dict(filters.DEFAULT_SCORE)}   # legacy (version 1) spec
         fw5 = A.count_within(self.a, "fresh_water", 5)
         spec["require"] = {"fresh_within": 5, "min_fresh_plots": fw5, "max_fresh_plots": fw5,
                            "mountain_within": 5, "max_mountains": A.count_within(self.a, "mountain", 5)}
@@ -381,7 +381,7 @@ class RealOutput(unittest.TestCase):
     def test_industry_text_and_html(self):
         import report_html
         import textout
-        spec = filters.load_spec(None)
+        spec = {"score": dict(filters.DEFAULT_SCORE)}   # legacy (version 1) spec
         spec["require"] = {"industry_categories": ["CONSTRUCTION", "METALLURGY"]}
         ev = filters.evaluate(self.a, spec)
         html = report_html._industry_html(self.a, ev)
@@ -390,7 +390,8 @@ class RealOutput(unittest.TestCase):
             self.assertIn("★", html)
             self.assertTrue(any("行业资源" in ln for ln in textout.industry_lines(self.a)))
         # degrade: no HID data -> nothing rendered, the filter fails with a clear reason
-        b = dict(self.a, industry={"available": False, "radius": 12, "plots": [], "categories": []})
+        b = dict(self.a, industry={"available": False, "radius": 12, "plots": [], "categories": []},
+                 world=dict(self.a["world"], usages=False))
         self.assertEqual(report_html._industry_html(b, ev), "")
         self.assertEqual(textout.industry_lines(b), [])
         self.assertIn("数据库没有和而不同资源用途数据", filters.evaluate(b, spec)["fails"])

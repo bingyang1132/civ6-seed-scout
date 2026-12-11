@@ -5,8 +5,9 @@
                            --game-seeds random:100 --filter mapgen\\scout\\filter_example.json
     python mapgen\\roll.py --out mapgen\\out\\roll --rank-only --report-top 5
 
-Per game: setup/resolve_players.resolve (game seed + human leader + counts -> real players; games with an
-ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are recorded as "skipped" and not generated),
+Per game: setup/resolve_players.resolve (game seed + human leader + counts -> real players; games whose HUMAN
+is an ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are recorded as "skipped" and not generated;
+an AI ocean-start leader is generated normally)
 then one worker subprocess runs session.Session (one Havok state per process, see run_all.py) and the scout
 analysis in-process (scout/analyze.py + scout/filters.py, no files needed), and returns one row. Rows are
 appended to <out>/results.jsonl (resumable: games already there are skipped; --retry-errors re-runs errors).
@@ -163,6 +164,7 @@ def work(job):
                leader_zh=a["start"].get("leader_zh"), db=job.get("db"),
                majors=[p["leader"] for p in job["players"]["majors"]],
                minors=[p["civ"] for p in job["players"]["minors"]], analyze_s=round(t2 - t1, 2))
+    row.update(rules=ev.get("rules"), probe=ev.get("probe"))   # per-rule results + stored rule table (app 试算)
     if ev["pass"] or job.get("keep_all"):
         import mapsource
         s.save(outdir, res, lite=True)
@@ -268,7 +270,10 @@ def run_job(job, timeout):
     t0 = time.time()
     try:
         env = dict(job.get("_environ") or os.environ, PYTHONIOENCODING="utf-8")
-        job = {k: v for k, v in job.items() if k != "_environ"}
+        # mapgen uses no BLAS; OpenBLAS would commit ~0.5 GB of per-thread buffers per worker (PERF.md)
+        for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+            env.setdefault(k, "1")
+        job ={k: v for k, v in job.items() if k != "_environ"}
         p = subprocess.run([sys.executable, os.path.abspath(__file__), "_worker"], input=json.dumps(job),
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                            cwd=HERE, env=env)
@@ -473,7 +478,11 @@ def main():
                 continue
             seen.add(key)
             old = done.get(key)
-            if old is not None and not (a.retry_errors and old.get("status") == "error"):
+            # rows skipped by the old rule (any ocean-start leader, reason "ocean-start leader ...") are redone:
+            # AI ocean-start leaders are generated now
+            redo_old_skip = old is not None and old.get("status") == "skipped" and \
+                str(old.get("skip_reason", "")).startswith("ocean-start leader")
+            if old is not None and not (a.retry_errors and old.get("status") == "error") and not redo_old_skip:
                 continue
             majors = [{"leader": None} for _ in range(nmaj)]
             majors[0] = {"leader": human, "human": True}
@@ -481,9 +490,11 @@ def main():
             pl = {"majors": r["majors"], "minors": r["minors"], "ids": r["ids"], "barbarians": r["barbarians"]}
             base = {"key": key, "script": script, "size": size, "human": human, "map_seed": s32(m),
                     "game_seed": s32(g), "name": map_name(script, size, m, g)}
-            kupe = [p["leader"] for p in r["majors"] if p["leader"] in ocean]
-            if kupe:
-                skipped.append(dict(base, status="skipped", skip_reason="ocean-start leader " + ",".join(kupe),
+            # only a HUMAN ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE; slot 0 = the human, also
+            # when the human is RANDOM) is skipped; AI ones are generated (StartPositioner ocean natives ported)
+            if r["majors"] and r["majors"][0]["leader"] in ocean:
+                skipped.append(dict(base, status="skipped",
+                                    skip_reason="human ocean-start leader " + r["majors"][0]["leader"],
                                     majors=[p["leader"] for p in r["majors"]], db=db_env["db"]))
                 continue
             jobs.append(dict(base, players=pl, spec=spec, keys=keys, player=player, out=os.path.abspath(a.out),
@@ -492,8 +503,15 @@ def main():
         lock = threading.Lock()
         fout = open(res_path, "a", encoding="utf-8")
 
+        last_t = [time.time()]
+
         def record(row):
             with lock:
+                # wall clock since the previous finished row of this session: the sum over rows is the real
+                # waiting time of the run, also across stop / resume (the app shows averages from it)
+                now = time.time()
+                row["wall_s"] = round(now - last_t[0], 2)
+                last_t[0] = now
                 fout.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
                 fout.flush()
                 done[row["key"]] = row
@@ -510,7 +528,7 @@ def main():
                       flush=True)
 
         print(f"{len(pairs)} games requested, {len(pairs) - len(jobs) - len(skipped)} already in {res_path}, "
-              f"{len(skipped)} skipped (ocean start), {len(jobs)} to generate on {a.workers} workers; "
+              f"{len(skipped)} skipped (human ocean-start leader), {len(jobs)} to generate on {a.workers} workers; "
               f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}", flush=True)
         for r in skipped:
             record(r)

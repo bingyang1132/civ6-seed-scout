@@ -311,9 +311,16 @@ end
 -- CanHaveResource, SetResourceType, GetAdjacentResourceCount
 -- (plot/xy/index arg parser).
 ResourceBuilder = setmetatable({}, trap("ResourceBuilder", "."))
+local anyStartPlotSet = false   -- set by the first Player:SetStartingPlot (only writer of)
 function ResourceBuilder.CanHaveResource(p, r)
   -- ignoreExisting is hard-wired to 0 by the glue; resource row lookup (index, else hash)
-  return N.rb_CanHaveResource(pidx(p, "CanHaveResource"), trunc(r))
+  local i = pidx(p, "CanHaveResource")
+  local v = N.rb_CanHaveResource(i, trunc(r))
+  -- (start-position bit, set by
+  -- SetPlotStartPositionState), after the r == -1 / existing-resource / district tests. Applied here
+  -- so the C fast path stays unchanged; only a `true` from a resolved resource row can be affected.
+  if v == true and anyStartPlotSet and N.plot_IsStartingPlot(i) then return false end
+  return v
 end
 function ResourceBuilder.SetResourceType(p, r, count)
   N.rb_SetResourceType(pidx(p, "SetResourceType"), trunc(r), count)
@@ -361,7 +368,7 @@ end })
 -- Players[id] (0..63): SetStartingPlot, GetStartingPlot, WasEverAlive
 local PlayerM = setmetatable({}, trap("Player", ":"))
 local PlayerMT = { __index = PlayerM }
-function PlayerM:SetStartingPlot(p) N.player_SetStartingPlot(self.__id, pidx(p, "Player:SetStartingPlot")) end
+function PlayerM:SetStartingPlot(p) N.player_SetStartingPlot(self.__id, pidx(p, "Player:SetStartingPlot")); anyStartPlotSet = true end
 function PlayerM:GetStartingPlot() local i = N.player_GetStartingPlot(self.__id); if i == nil then return nil end; return plot(i) end
 function PlayerM:WasEverAlive() return N.player_WasEverAlive(self.__id) end
 function PlayerM:GetID() return self.__id end
@@ -417,14 +424,22 @@ function StartPositioner.GetPlotFertility(...)
   local idx = (type(a) == "number") and trunc(a) or trunc(tonumber(a) or 0)
   return N.sp_GetPlotFertility(idx, checkint(r, "GetPlotFertility"), (n >= 3 and c) and true or false)
 end
-function StartPositioner.PlaceOceanStartCivs(...)
-  N.unimpl("StartPositioner.PlaceOceanStartCivs (ocean-start leader present)", where(3))
-  error("UNIMPLEMENTED native: StartPositioner.PlaceOceanStartCivs (not ported)", 2)
+-- arg1 truthy (water map); arg2 luaL_checkinteger (< 1 -> returns nothing); arg3, if a table:
+-- rawgeti 1..objlen, each (int)tonumber (non-number -> 0); else an empty list. in startpos.py.
+function StartPositioner.PlaceOceanStartCivs(water, n, majors)
+  n = checkint(n, "PlaceOceanStartCivs")
+  if n < 1 then return end
+  local l = {}
+  if type(majors) == "table" then
+    for k = 1, #majors do
+      local v = rawget(majors, k)
+      l[k] = (type(v) == "number") and v or (tonumber(v) or 0)
+    end
+  end
+  return N.sp_PlaceOceanStartCivs(water and true or false, n, unpack(l))
 end
-function StartPositioner.GetOceanStartTile(...)
-  N.unimpl("StartPositioner.GetOceanStartTile", where(3))
-  error("UNIMPLEMENTED native: StartPositioner.GetOceanStartTile (not ported)", 2)
-end
+-- luaL_checkinteger(1) -> [(uint)k] (no bounds check: startpos raises)
+function StartPositioner.GetOceanStartTile(k) return N.sp_GetOceanStartTile(checkint(k, "GetOceanStartTile")) end
 
 -- ---------------------------------------------------------------- ImprovementBuilder (improvements.py)
 ImprovementBuilder = setmetatable({}, trap("ImprovementBuilder", "."))

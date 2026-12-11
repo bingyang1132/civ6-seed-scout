@@ -3,24 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AutoCiv 刷图器</title>
+<title>Civ6 Seed Scout 刷图器</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand">AutoCiv 刷图器 <span class="muted" id="ver"></span></div>
+  <div class="brand">Civ6 Seed Scout 刷图器 <span class="muted" id="ver"></span></div>
   <nav id="tabs">
-    <a data-tab="env">环境检测</a>
     <a data-tab="req">刷图要求</a>
-    <a data-tab="mods">模组设置</a>
     <a data-tab="runs">运行与结果</a>
     <a data-tab="fav">收藏<span id="fav-count"></span></a>
-    <a data-tab="val">一键验证</a>
+    <a data-tab="env" data-group="set">设置</a>
   </nav>
   <div id="envbadge" class="badge"></div>
 </header>
 
 <main>
+<div id="subtabs" class="subtabs hidden">
+  <a data-tab="env">环境检测</a><a data-tab="mods">模组设置</a><a data-tab="val">一键验证</a><a data-tab="about">关于</a>
+</div>
 <!-- ======================================================= 环境检测 -->
 <section id="tab-env" class="tab">
   <h2>环境检测</h2>
@@ -74,11 +75,21 @@
     </div>
   </div>
   <div class="card">
-    <h3>筛选条件 <span class="muted">（留空 = 不检查）</span></h3>
-    <div class="cspick"><b>关键城邦</b>（可选，默认不选）：<input id="cs-q" placeholder="搜索城邦" autocomplete="off">
+    <h3>筛选条件 <span class="muted">（条件同时满足 = 通过；“必须”不满足就淘汰，“加分”只影响排序）</span></h3>
+    <div class="cspick"><b>关键城邦</b>（可选，默认不选；条件里“只算关键城邦”指这份名单）：<input id="cs-q" placeholder="搜索城邦" autocomplete="off">
       <div id="cs-list" class="chips"></div><div id="cs-sel" class="chips sel"></div></div>
-    <div id="filter-fields"></div>
-    <details><summary>评分权重（排序用）</summary><div id="score-fields" class="ffields"></div></details>
+    <div class="rtool"><button id="rule-add" class="primary">+ 添加条件</button>
+      <select id="rule-tpl"><option value="">添加常用条件…</option></select>
+      <button id="rule-copy" title="把当前条件复制成一行条件码（SR1:…），发给别人">复制条件</button>
+      <button id="rule-paste" title="粘贴别人发来的条件码">粘贴条件</button>
+      <button id="rule-trial" title="用以往批次里同脚本、同尺寸的地图重新判断当前条件，不用重新生成">试算</button>
+      <button id="rule-clear">清空</button> <span id="rule-msg"></span></div>
+    <div id="rule-paste-box" class="hidden"><textarea id="rule-code" rows="2" placeholder="粘贴条件码（SR1:…）"></textarea><br>
+      <button id="rule-code-import" class="primary">导入条件（替换当前条件）</button></div>
+    <div id="rule-err"></div>
+    <div id="rules"></div>
+    <div id="rule-joint" class="muted"></div>
+    <div id="trial-out"></div>
   </div>
   <p><button id="run-start" class="primary big">开始刷图</button> <span id="run-msg"></span></p>
 </section>
@@ -104,9 +115,10 @@
   <div class="runbar">批次：<select id="run-sel"></select> <button id="run-stop">停止</button> <button id="run-resume">继续</button>
     <label><input type="checkbox" id="only-pass"> 只看通过的</label> <span id="run-engine" class="muted"></span></div>
   <div id="run-head"></div>
+  <div id="run-rulestats"></div>
   <div class="progress"><div id="pbar"></div></div>
   <div id="run-prog" class="muted"></div>
-  <table id="rows" class="rows"></table>
+  <div id="rows-wrap"><table id="rows" class="rows"></table></div>
 </section>
 
 <!-- ======================================================= 收藏 -->
@@ -138,6 +150,18 @@
   <table id="val-table"></table>
   <div id="val-detail"></div>
 </section>
+<!-- ======================================================= 关于 -->
+<section id="tab-about" class="tab">
+  <h2>关于</h2>
+  <div class="card about">
+    <p><b class="aname">Civ6 Seed Scout 刷图器</b> <span id="about-ver" class="muted"></span></p>
+    <p>在游戏外离线生成文明6的地图，按你的条件筛选出生点，给出可以直接填进“高级设置”的地图种子和游戏种子。主要为“和而不同”模组的千河、大草原地图开发和验证。</p>
+    <table class="form" id="about-links"></table>
+    <p class="muted">本工具不修改游戏文件，只在本机 127.0.0.1 上运行，不联网。生成结果取决于你当前启用的模组组合和游戏版本。
+      非官方工具，与 Firaxis Games、2K 无关。</p>
+  </div>
+</section>
+<footer id="foot" class="foot"></footer>
 </main>
 
 <div id="detail" class="overlay hidden">
@@ -145,6 +169,7 @@
   <iframe id="detail-frame" title="地图详情"></iframe>
 </div>
 <div id="toast" class="toast hidden"></div>
+<div id="picker" class="picker hidden"><input id="picker-q" placeholder="搜索（中文名或类型名）" autocomplete="off"><div id="picker-list"></div></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

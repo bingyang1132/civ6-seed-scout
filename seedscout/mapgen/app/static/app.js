@@ -22,15 +22,37 @@ function toast(msg) {
 function setMsg(el, msg, ok) { el.innerHTML = msg ? `<span class="${ok ? "ok" : "bad"}">${esc(msg)}</span>` : ""; }
 
 // ------------------------------------------------------------------ tabs
+const SETTABS = ["env", "mods", "val", "about"];      // the "设置" group: one top entry, a second row of sub-tabs
 function showTab(name) {
-  $$("#tabs a").forEach(a => a.classList.toggle("active", a.dataset.tab === name));
+  if (!document.getElementById("tab-" + name)) name = "req";
+  const inSet = SETTABS.includes(name);
+  $$("#tabs a").forEach(a => a.classList.toggle("active", a.dataset.group === "set" ? inSet : a.dataset.tab === name));
+  $("#subtabs").classList.toggle("hidden", !inSet);
+  $$("#subtabs a").forEach(a => a.classList.toggle("active", a.dataset.tab === name));
   $$(".tab").forEach(s => s.classList.toggle("hidden", s.id !== "tab-" + name));
   if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   if (name === "runs") loadRuns();
   if (name === "val") loadCaptures();
   if (name === "fav") loadFavs().then(renderFavs);
 }
-$$("#tabs a").forEach(a => a.addEventListener("click", () => showTab(a.dataset.tab)));
+$$("#tabs a, #subtabs a").forEach(a => a.addEventListener("click", () => showTab(a.dataset.tab)));
+
+// ------------------------------------------------------------------ about / footer
+function renderAbout(j) {
+  const L = j.links || {}, ext = (u, t) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t || u)}</a>`;
+  $("#about-ver").textContent = "v" + j.version;
+  const rows = [["作者", esc(L.author || "")]];
+  if (L.github) rows.push(["源码与下载（GitHub）", ext(L.github)]);
+  if (L.releases) rows.push(["新版本", ext(L.releases)]);
+  if (L.workshop) rows.push(["创意工坊页面", ext(L.workshop)]);
+  if (L.issues) rows.push(["问题反馈", ext(L.issues)]);
+  rows.push(["许可证", esc(L.license || "")]);
+  $("#about-links").innerHTML = rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join("");
+  $("#foot").innerHTML = `Civ6 Seed Scout 刷图器 v${esc(j.version)} · 作者 ${esc(L.author || "")}` +
+    (L.github ? ` · ${ext(L.github, "GitHub")}` : "") + (L.workshop ? ` · ${ext(L.workshop, "创意工坊")}` : "") +
+    ` · <a data-about>关于</a>`;
+  $("#foot [data-about]").addEventListener("click", () => showTab("about"));
+}
 
 // ------------------------------------------------------------------ environment
 let ENV = null;
@@ -38,6 +60,7 @@ async function loadEnv(refresh) {
   const j = await api("/api/env" + (refresh ? "?refresh=1" : ""));
   ENV = j;
   $("#ver").textContent = "v" + j.version;
+  renderAbout(j);
   $("#cfgpath").textContent = j.config_path;
   renderEnv(j);
   renderMods(j);
@@ -122,77 +145,335 @@ async function loadMeta() {
   $("#r-script").innerHTML = META.scripts.map(s => `<option value="${esc(s.script)}">${esc(s.zh)}（${esc(s.file)}）</option>`).join("");
   $("#r-size").innerHTML = META.sizes.map(s => `<option value="${esc(s.type)}">${esc(s.zh)}</option>`).join("");
   $("#r-cpu").textContent = "本机 " + META.cpu_count + " 个逻辑核心；每张图一个进程";
-  // filter fields
-  renderFilterFields();
-  $("#score-fields").innerHTML = META.score_fields.map(s =>
-    `<div class="ff"><span class="lab">${esc(s.label)}</span><input type="number" step="0.5" data-s="${esc(s.key)}" value="${s.default}"></div>`).join("");
+  renderTemplates();
   renderPresets();
   applyRequest(META.last_request || defaultRequest());
   renderLeaders(); renderCS();
 }
-// ---- filter fields (kinds: int / tri / bool / pick (chips) / counts (per-item minimum))
-let PICKS = {};          // pick field key -> [selected keys]
-const listOf = f => (META.lists || {})[f.source] || [];
-function fieldAvailable(f) {
-  if (f.kind === "pick" || f.kind === "counts") return listOf(f).length > 0;
-  if (f.needs_pick) { const p = META.filter_fields.find(x => x.key === f.needs_pick); return p ? fieldAvailable(p) : true; }
-  return true;
-}
-function renderFilterFields() {
-  const groups = [];
-  META.filter_fields.forEach(f => { if (!groups.includes(f.group)) groups.push(f.group); });
-  $("#filter-fields").innerHTML = groups.map(g => {
-    const fs = META.filter_fields.filter(f => f.group === g && fieldAvailable(f));
-    const missing = META.filter_fields.some(f => f.group === g && !fieldAvailable(f));
-    if (!fs.length) return missing ? `<div class="fgroup"><div class="fgh">${esc(g)}</div><div class="muted">当前玩法数据库没有这类数据（例如没有启用和而不同），此类条件已隐藏。</div></div>` : "";
-    const big = fs.some(f => f.kind === "pick" || f.kind === "counts");
-    return `<div class="fgroup${big ? " big" : ""}"><div class="fgh">${esc(g)}${g === "行业" ? ' <span class="muted">和而不同专属；不选类别 = 不检查</span>' : ""}</div><div class="ffields">` + fs.map(f => {
-      let ctl;
-      const tip = esc(f.help || "");
-      if (f.kind === "pick") {
-        return `<div class="ff wide" title="${tip}"><span class="lab">${esc(f.label)}</span><div class="chips pick" data-pick="${esc(f.key)}"></div></div>` +
-          (f.help ? `<div class="ff wide muted">${esc(f.help)}</div>` : "");
-      }
-      if (f.kind === "counts") {
-        return `<div class="ff wide" title="${tip}"><span class="lab">${esc(f.label)}</span><div class="counts">` + listOf(f).map(e =>
-          `<label title="${esc(e.reveal_zh ? "开局看不见，" + e.reveal_zh + " 揭示" : "")}">${esc(e.zh)}${e.reveal_zh ? '<span class="muted">（隐）</span>' : ""} ≥ <input type="number" min="0" max="100" data-c="${esc(f.key)}" data-ck="${esc(e.key)}"></label>`).join("") +
-          `</div></div>` + (f.help ? `<div class="ff wide muted">${esc(f.help)}</div>` : "");
-      }
-      if (f.kind === "int") ctl = `<input type="number" data-f="${esc(f.key)}" min="${f.min}" max="${f.max}" value="${f.default == null ? "" : f.default}">${f.unit ? " " + esc(f.unit) : ""}`;
-      else if (f.kind === "tri") ctl = `<select data-f="${esc(f.key)}"><option value="">任意</option><option value="yes">是</option><option value="no">否</option></select>`;
-      else ctl = `<input type="checkbox" data-f="${esc(f.key)}" ${f.default ? "checked" : ""}>`;
-      return `<div class="ff${f.needs_keys ? " needkeys" : ""}${f.needs_pick ? " needpick" : ""}" data-needpick="${esc(f.needs_pick || "")}" title="${tip}"><span class="lab">${esc(f.label)}</span>${ctl}</div>`;
-    }).join("") + "</div></div>";
-  }).join("");
-  renderPicks();
-}
-function renderPicks() {
-  $$("[data-pick]").forEach(el => {
-    const f = META.filter_fields.find(x => x.key === el.dataset.pick), sel = PICKS[f.key] || [];
-    el.innerHTML = listOf(f).map(e => {
-      const tip = [e.en, e.resources ? e.resources + " 种资源" : "", (e.buildings_zh || []).length ? "相关建筑：" + e.buildings_zh.join("、") : ""].filter(Boolean).join("；");
-      return `<span class="chip${sel.includes(e.key) ? " on" : ""}" data-pk="${esc(f.key)}" data-pv="${esc(e.key)}" title="${esc(tip)}">${sel.includes(e.key) ? "✔ " : ""}${esc(e.zh)}</span>`;
-    }).join("");
+// ---- rule builder (filters.py version-2 rules; catalog = META.rule_ui from app/filterspec.py)
+// RULES: [{id, on, or_prev, rule: {sel, region, agg, cmp, value, value2, mode, weight, soft, note}}]
+// consecutive rows with or_prev form one "任一" (OR) group.
+let RULES = [], CHECK = null, CHECK_T = null, TRIAL = null, PICKER = null;
+const listOf = src => ((META && META.lists) || {})[src] || [];
+const UI = () => META.rule_ui;
+const clone = o => JSON.parse(JSON.stringify(o));
+function newId() { let n = 1; const used = new Set(RULES.map(r => r.id)); while (used.has("r" + n)) n++; return "r" + n; }
+function rowsFromSpec(rules) {
+  const out = [];
+  (rules || []).forEach(it => {
+    if (it.any) it.any.forEach((m, k) => out.push(mkRow(m, k > 0, it.on === false ? false : m.on !== false)));
+    else out.push(mkRow(it, false, it.on !== false));
   });
-  $$("[data-needpick]").forEach(el => { if (el.dataset.needpick) el.style.opacity = (PICKS[el.dataset.needpick] || []).length ? 1 : .45; });
+  const seen = new Set();
+  out.forEach(r => { if (!r.id || seen.has(r.id) || !/^[A-Za-z0-9_-]{1,12}$/.test(r.id)) r.id = null; else seen.add(r.id); });
+  out.forEach(r => { if (!r.id) { r.id = (() => { let n = 1; while (seen.has("r" + n)) n++; return "r" + n; })(); seen.add(r.id); } });
+  return out;
 }
-document.addEventListener("click", e => {
-  const c = e.target.closest("[data-pk]");
-  if (!c) return;
-  const k = c.dataset.pk, v = c.dataset.pv, cur = PICKS[k] || [];
-  PICKS[k] = cur.includes(v) ? cur.filter(x => x !== v) : cur.concat([v]);
-  renderPicks();
+function mkRow(m, orPrev, on) {
+  const r = clone(m); const id = r.id; delete r.id; delete r.on;
+  r.region = Object.assign({r: 0, from: 0, reach: "any"}, r.region || {});
+  r.agg = Object.assign({fn: "count"}, r.agg || {});
+  r.cmp = r.cmp || ">="; r.mode = r.mode || "hard"; r.soft = r.soft || "pass";
+  if (r.value == null) r.value = 0;
+  return {id, on, or_prev: !!orPrev, rule: r};
+}
+function specFromRows() {
+  const out = [];
+  RULES.forEach((row, i) => {
+    const r = Object.assign({id: row.id, on: row.on}, clone(row.rule));
+    if (r.mode === "soft" && (row.or_prev || (RULES[i + 1] && RULES[i + 1].or_prev))) r.mode = "hard";
+    if (row.or_prev && out.length) {
+      const last = out[out.length - 1];
+      if (last.any) last.any.push(r);
+      else out[out.length - 1] = {id: ("g" + last.id).slice(0, 16), on: true, any: [last, r]};
+    } else out.push(r);
+  });
+  return out;
+}
+function inGroup(i) { return RULES[i].or_prev || (RULES[i + 1] && RULES[i + 1].or_prev); }
+function kindUI(k) { return UI().kinds[k] || {}; }
+function facetAvailable(f) { return f.type !== "list" || listOf(f.source).length > 0; }
+function opt(v, label, cur) { return `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(label)}</option>`; }
+function nameOf(src, key) { const e = listOf(src).find(x => x.key === key); return e ? e.zh : key; }
+
+function renderRules() {
+  const ui = UI();
+  if (!ui) return;
+  const kinds = Object.entries(ui.kinds);
+  const groups = [...new Set(kinds.map(([, k]) => k.group))];
+  $("#rules").innerHTML = RULES.length ? RULES.map((row, i) => {
+    const r = row.rule, s = r.sel, K = kindUI(s.kind), grp = inGroup(i);
+    const kindSel = `<select data-f="sel.kind" title="${esc(K.help || "")}">` + groups.map(g => `<optgroup label="${esc(g)}">` +
+      kinds.filter(([, k]) => k.group === g).map(([key, k]) => opt(key, k.label, s.kind)).join("") + "</optgroup>").join("") + "</select>";
+    const region = K.domain === "start" ? "" :
+      `<span class="rg"><input type="number" class="n2" min="0" max="${K.domain === "entity" ? ui.entity_radius : (r.agg.fn === "nearest" && ["water", "foreign", "river"].includes(s.kind) ? ui.shortcut_radius : ui.plot_radius)}" data-f="region.r" value="${esc(r.region.r)}" title="范围：出生点周围 N 环（0 = 只看出生格）">环内` +
+      `<span class="from${r.region.from ? "" : " dim"}" title="从第几环起算（0 = 含出生格；淡水格、山脉格等常用 1）">（从第<input type="number" class="n1" min="0" max="${esc(r.region.r)}" data-f="region.from" value="${esc(r.region.from)}">环起）</span></span>`;
+    const facets = Object.entries(K.facets || {}).filter(([, f]) => facetAvailable(f)).map(([fk, f]) => facetHtml(row, fk, f)).join("");
+    const reach = K.reach ? `<select data-f="region.reach" title="${esc(ui.reach_help)}">` + Object.entries(ui.reach).map(([k, v]) => opt(k, v, r.region.reach)).join("") + "</select>" : "";
+    const aggs = K.aggs || [];
+    const agg = (aggs.length > 1 ? `<select data-f="agg.fn" title="${esc(ui.agg_help[r.agg.fn] || "")}">` + aggs.map(a => opt(a, ui.aggs[a], r.agg.fn)).join("") + "</select>" : `<span class="muted">${esc(ui.aggs[aggs[0]] || "")}</span>`) +
+      (r.agg.fn === "distinct_min" ? ` M=<input type="number" class="n1" min="1" max="50" data-f="agg.copies" value="${esc(r.agg.copies ?? 2)}" title="同一种至少 M 格才算一种">` : "") +
+      (r.agg.fn === "sum" ? `<select data-f="agg.yield">` + Object.entries(ui.yields).map(([k, v]) => opt(k, v, r.agg.yield || "production")).join("") + "</select>" : "");
+    const perSoft = r.mode === "soft" && r.soft === "per";
+    const cmp = perSoft ? "" : `<select data-f="cmp">` + Object.entries(ui.cmps).map(([k, v]) => opt(k, v, r.cmp)).join("") + `</select>` +
+      `<input type="number" class="n2" data-f="value" value="${esc(r.value)}" step="any">` +
+      (r.cmp === "between" ? `–<input type="number" class="n2" data-f="value2" value="${esc(r.value2 ?? "")}" step="any">` : "");
+    const mode = grp ? `<span class="mode hard" title="“任一”组里的条件都是必须条件">必须</span>` :
+      `<select data-f="mode" class="mode ${esc(r.mode)}">` + Object.entries(ui.modes).map(([k, v]) => opt(k, v, r.mode)).join("") + "</select>";
+    const soft = r.mode === "soft" && !grp ? ` <select data-f="soft">` + Object.entries(ui.soft).map(([k, v]) => opt(k, v, r.soft)).join("") +
+      `</select> 权重<input type="number" class="n2" step="any" data-f="weight" value="${esc(r.weight ?? 0)}">` : "";
+    const orLabel = row.or_prev ? `<span class="orlab" title="与上一条组成“任一”组：组内任一条满足即可">或</span>` : "";
+    return `<div class="rule${row.on ? "" : " off"}${grp ? " grp" : ""}${row.or_prev ? " orp" : ""}" data-i="${i}">
+      <div class="rline">${orLabel}<input type="checkbox" data-f="on" ${row.on ? "checked" : ""} title="启用 / 停用"><span class="rid">#${i + 1}</span>
+        ${mode} ${region} ${kindSel} ${reach} ${facets} <span class="agg">${agg}</span> ${cmp}${soft}
+        <span class="ract">${i ? `<button data-act="or" class="${row.or_prev ? "on" : ""}" title="与上一条组成“任一”组（或）">或↑</button>` : ""}<button data-act="up" title="上移">↑</button><button data-act="down" title="下移">↓</button><button data-act="dup" title="复制这一条">⧉</button><button data-act="del" title="删除">✕</button></span></div>
+      <div class="rhint" data-hint="${esc(row.id)}"></div></div>`;
+  }).join("") : `<div class="muted">还没有条件：全部地图都算通过。点“+ 添加条件”或“添加常用条件”。</div>`;
+  renderHints();
+}
+function facetHtml(row, fk, f) {
+  const s = row.rule.sel, v = s[fk];
+  if (fk === "classes" && s.kind === "resource") {          // resource classes: tri-state chips (只计 ✔ / 排除 ✘)
+    return `<span class="fc" title="点一下 = 只计这一类（✔），再点 = 排除（✘），再点 = 不限">类别 ` + f.options.map(o => {
+      const on = (s.classes || []).includes(o.key), no = (s.not_classes || []).includes(o.key);
+      return `<span class="chip tri${on ? " on" : ""}${no ? " no" : ""}" data-tri="${esc(o.key)}">${on ? "✔" : no ? "✘" : ""}${esc(o.zh)}</span>`;
+    }).join("") + "</span>";
+  }
+  if (fk === "not_classes") return "";
+  if (f.widget === "chips") return `<span class="fc">${esc(f.label)} ` + f.options.map(o =>
+    `<span class="chip${(v || []).includes(o.key) ? " on" : ""}" data-chip="${esc(fk)}" data-v="${esc(o.key)}">${esc(o.zh)}</span>`).join("") + "</span>";
+  if (f.widget === "pick") {
+    const items = (v || []).map(k => `<span class="chip on" data-rm="${esc(fk)}" data-v="${esc(k)}" title="点击移除">${esc(nameOf(f.source, k))} ✕</span>`).join("");
+    return `<span class="fc">${items || `<span class="muted">${s.kind === "resource" || fk === "usages" ? "" : "（任意）"}</span>`}<button class="mini" data-pick="${esc(fk)}" data-src="${esc(f.source)}">＋${esc(f.label)}</button></span>`;
+  }
+  if (f.widget === "check") return `<label class="fc" title="${esc(f.help || "")}"><input type="checkbox" data-f="sel.${esc(fk)}" ${(v ?? f.default) ? "checked" : ""}>${esc(f.label)}</label>`;
+  if (f.widget === "select") return `<select data-f="sel.${esc(fk)}">` + f.options.map(o => opt(o.key, o.zh, v ?? f.options[0].key)).join("") + "</select>";
+  if (f.widget === "yields") return `<span class="fc" title="产出下限（近似值），留空 = 不限">` + Object.entries(UI().yields).map(([k, z]) =>
+    `${esc(z)}≥<input type="number" class="n0" data-f="sel.yield_min.${esc(k)}" value="${esc((v || {})[k] ?? "")}">`).join("") + "</span>";
+  return "";
+}
+function setPath(obj, path, val) {
+  const ks = path.split("."); let o = obj;
+  for (let k = 0; k < ks.length - 1; k++) { if (o[ks[k]] == null || typeof o[ks[k]] !== "object") o[ks[k]] = {}; o = o[ks[k]]; }
+  if (val === undefined) delete o[ks[ks.length - 1]]; else o[ks[ks.length - 1]] = val;
+}
+function onKindChange(row, kind) {
+  const K = kindUI(kind), r = row.rule;
+  r.sel = {kind};
+  if (K.facets.hidden) r.sel.hidden = true;
+  if (K.facets.key && KEYCS.length) r.sel.key = true;
+  if (!K.aggs.includes(r.agg.fn)) r.agg = {fn: K.aggs[0]};
+  const max = K.domain === "entity" ? UI().entity_radius : UI().plot_radius;
+  if (r.region.r > max) r.region.r = max;
+  if (K.domain === "start") r.region = {r: 0, from: 0, reach: "any"};
+  if (!K.reach) r.region.reach = "any";
+}
+$("#rules").addEventListener("input", e => {
+  const el = e.target, box = el.closest(".rule"); if (!box || !el.dataset.f) return;
+  if (el.type === "number" && el.tagName === "INPUT") {
+    const row = RULES[+box.dataset.i], v = el.value === "" ? undefined : Number(el.value);
+    if (el.dataset.f.startsWith("sel.yield_min.")) { setPath(row.rule, el.dataset.f, v); if (row.rule.sel.yield_min && !Object.keys(row.rule.sel.yield_min).length) delete row.rule.sel.yield_min; }
+    else setPath(row.rule, el.dataset.f, v === undefined ? (el.dataset.f === "value2" ? null : 0) : v);
+    scheduleCheck();
+  }
 });
+$("#rules").addEventListener("change", e => {
+  const el = e.target, box = el.closest(".rule"); if (!box || !el.dataset.f) return;
+  const row = RULES[+box.dataset.i], f = el.dataset.f;
+  if (el.type === "number") return;
+  if (f === "on") row.on = el.checked;
+  else if (f === "sel.kind") onKindChange(row, el.value);
+  else if (el.type === "checkbox") setPath(row.rule, f, el.checked);
+  else {
+    setPath(row.rule, f, el.value);
+    if (f === "agg.fn") { if (el.value === "distinct_min") row.rule.agg.copies = 2; if (el.value === "sum") row.rule.agg.yield = "production"; }
+    if (f === "agg.fn" && el.value === "nearest" && row.rule.cmp === ">=") row.rule.cmp = "<=";
+    if (f === "cmp" && el.value === "between" && row.rule.value2 == null) row.rule.value2 = row.rule.value;
+    if (f === "mode" && el.value === "soft" && !row.rule.weight) row.rule.weight = 10;
+  }
+  renderRules(); scheduleCheck();
+});
+$("#rules").addEventListener("click", e => {
+  const t = e.target, box = t.closest(".rule"); if (!box) return;
+  const i = +box.dataset.i, row = RULES[i], s = row.rule.sel;
+  if (t.dataset.act) {
+    const a = t.dataset.act;
+    if (a === "del") RULES.splice(i, 1);
+    if (a === "dup") { const c = clone(row); c.id = newId(); c.or_prev = false; RULES.splice(i + 1, 0, c); }
+    if (a === "up" && i > 0) [RULES[i - 1], RULES[i]] = [RULES[i], RULES[i - 1]];
+    if (a === "down" && i < RULES.length - 1) [RULES[i + 1], RULES[i]] = [RULES[i], RULES[i + 1]];
+    if (a === "or") row.or_prev = !row.or_prev;
+    if (RULES.length) RULES[0].or_prev = false;
+  } else if (t.dataset.tri) {
+    const k = t.dataset.tri, on = (s.classes || []).includes(k), no = (s.not_classes || []).includes(k);
+    s.classes = (s.classes || []).filter(x => x !== k); s.not_classes = (s.not_classes || []).filter(x => x !== k);
+    if (!on && !no) s.classes.push(k); else if (on) s.not_classes.push(k);
+    if (!s.classes.length) delete s.classes; if (!s.not_classes.length) delete s.not_classes;
+  } else if (t.dataset.chip) {
+    const k = t.dataset.chip, cur = s[k] || [];
+    s[k] = cur.includes(t.dataset.v) ? cur.filter(x => x !== t.dataset.v) : cur.concat([t.dataset.v]);
+    if (!s[k].length) delete s[k];
+  } else if (t.dataset.rm) {
+    s[t.dataset.rm] = (s[t.dataset.rm] || []).filter(x => x !== t.dataset.v); if (!s[t.dataset.rm].length) delete s[t.dataset.rm];
+  } else if (t.dataset.pick) { openPicker(t, i, t.dataset.pick, t.dataset.src); return; }
+  else return;
+  renderRules(); scheduleCheck();
+});
+// ---- searchable picker popover for list facets (resources, features, wonders, city states, usages, terrains)
+function openPicker(btn, i, fk, src) {
+  PICKER = {i, fk, src};
+  const p = $("#picker"), r = btn.getBoundingClientRect();
+  p.style.left = Math.min(window.innerWidth - 380, r.left + window.scrollX) + "px"; p.style.top = (r.bottom + window.scrollY + 2) + "px";
+  p.classList.remove("hidden"); $("#picker-q").value = ""; renderPicker(); $("#picker-q").focus();
+}
+function pickerDesc(src, e) {
+  if (src === "resources") return [({bonus: "加成", luxury: "奢侈", strategic: "战略", artifact: "文物"})[e.class] || e.class,
+    (e.usages || []).map(u => nameOf("industry_categories", u)).join("/"), e.reveal_zh ? "隐·" + e.reveal_zh : ""].filter(Boolean).join(" · ");
+  if (src === "city_states") return e.cat_zh || "";
+  if (src === "industry_categories") return (e.resources ? e.resources + " 种资源" : "") + ((e.buildings_zh || []).length ? " · " + e.buildings_zh.slice(0, 4).join("、") : "");
+  if (src === "terrains") return ({flat: "平地", hills: "丘陵", mountain: "山脉"})[e.shape] + (e.water ? " · 水域" : "");
+  return "";
+}
+function renderPicker() {
+  if (!PICKER) return;
+  const row = RULES[PICKER.i]; if (!row) return;
+  const q = $("#picker-q").value.trim().toLowerCase(), cur = row.rule.sel[PICKER.fk] || [];
+  const items = listOf(PICKER.src).filter(e => !cur.includes(e.key) && (!q || (e.zh + " " + e.key + " " + pickerDesc(PICKER.src, e)).toLowerCase().includes(q)));
+  $("#picker-list").innerHTML = items.slice(0, 300).map(e => `<div class="pi" data-pv="${esc(e.key)}"><b>${esc(e.zh)}</b> <span class="muted">${esc(pickerDesc(PICKER.src, e))}</span></div>`).join("") ||
+    '<div class="muted">没有匹配项</div>';
+}
+$("#picker-q").addEventListener("input", renderPicker);
+$("#picker-list").addEventListener("click", e => {
+  const it = e.target.closest("[data-pv]"); if (!it || !PICKER) return;
+  const s = RULES[PICKER.i].rule.sel; s[PICKER.fk] = (s[PICKER.fk] || []).concat([it.dataset.pv]);
+  renderRules(); scheduleCheck(); renderPicker();
+});
+document.addEventListener("mousedown", e => { if (PICKER && !e.target.closest("#picker") && !e.target.dataset.pick) { $("#picker").classList.add("hidden"); PICKER = null; } });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && PICKER) { $("#picker").classList.add("hidden"); PICKER = null; } });
+// ---- toolbar
+function addRules(rules, replace) {
+  const rows = rowsFromSpec(rules);
+  if (replace) RULES = [];
+  rows.forEach(r => { r.id = newId(); RULES.push(r); });
+  if (RULES.length) RULES[0].or_prev = false;
+  renderRules(); scheduleCheck();
+}
+$("#rule-add").addEventListener("click", () => addRules([{sel: {kind: "resource", hidden: true}, region: {r: 7, from: 0, reach: "any"}, agg: {fn: "count"}, cmp: ">=", value: 1, mode: "hard"}]));
+function templatesAvail() {
+  return (META.templates || []).filter(t => (!t.requires || listOf(t.requires).length) &&
+    (!t.requires_type || listOf(t.requires_type[0]).some(e => e.key === t.requires_type[1])));
+}
+function renderTemplates() {
+  $("#rule-tpl").innerHTML = `<option value="">添加常用条件…</option>` + templatesAvail().map(t => `<option value="${esc(t.key)}" title="${esc(t.note || "")}">${esc(t.name)}</option>`).join("");
+}
+$("#rule-tpl").addEventListener("change", () => {
+  const t = templatesAvail().find(x => x.key === $("#rule-tpl").value); $("#rule-tpl").value = "";
+  if (!t) return;
+  addRules(clone(t.rules));
+  if (t.note) setMsg($("#rule-msg"), t.name + "：" + t.note, true);
+});
+$("#rule-clear").addEventListener("click", () => { if (!RULES.length || confirm("清空全部条件？")) { RULES = []; renderRules(); scheduleCheck(); } });
+$("#rule-copy").addEventListener("click", async () => {
+  try { const j = await api("/api/rules/code", {filter: readFilter()}); await copyText(j.code, "已复制条件码（SR1:…），可以发给别人"); }
+  catch (e) { setMsg($("#rule-msg"), e.message, false); }
+});
+$("#rule-paste").addEventListener("click", () => { $("#rule-paste-box").classList.toggle("hidden"); $("#rule-code").focus(); });
+$("#rule-code-import").addEventListener("click", async () => {
+  try {
+    const j = await api("/api/rules/decode", {code: $("#rule-code").value});
+    if (RULES.length && !confirm("用条件码里的条件替换当前全部条件？\n\n" + j.text)) return;
+    RULES = rowsFromSpec(j.filter.rules); KEYCS = (j.filter.key_city_states || []).slice();
+    renderRules(); renderCS(); scheduleCheck();
+    $("#rule-paste-box").classList.add("hidden"); $("#rule-code").value = "";
+    setMsg($("#rule-msg"), "已导入条件：" + j.text, true);
+  } catch (e) { setMsg($("#rule-msg"), e.message, false); }
+});
+function readFilter() { return {version: 2, rules: specFromRows(), key_city_states: KEYCS.slice()}; }
+// ---- validation, sentences and feasibility hints (server: /api/rules/check)
+function scheduleCheck() {
+  clearTimeout(CHECK_T); CHECK_T = setTimeout(runCheck, 350);
+  const t = $("#trial-out");   // an earlier 试算 no longer matches the edited rules
+  if (TRIAL) TRIAL.stale = true;
+  if (TRIAL &&t.firstElementChild && !t.querySelector(".stale")) t.insertAdjacentHTML("afterbegin", '<div class="warn stale">条件已修改，下面是修改前的试算结果；再点一次“试算”更新。</div>');
+}
+async function runCheck() {
+  if (!META) return;
+  try { CHECK = await api("/api/rules/check", {request: readRequest()}); } catch (e) { CHECK = {ok: false, error: e.message}; }
+  renderHints();
+}
+const pct = (a, n) => n ? (100 * a / n < 10 ? (100 * a / n).toFixed(1) : Math.round(100 * a / n)) + "%" : "-";
+function renderHints() {
+  const c = CHECK;
+  $("#rule-err").innerHTML = c && !c.ok ? `<div class="warn">${esc(c.error)}</div>` : "";
+  const st = TRIAL && TRIAL.stats && !TRIAL.stale ? TRIAL.stats : null;
+  RULES.forEach((row, i) => {
+    const el = $(`[data-hint="${row.id}"]`); if (!el) return;
+    let h = "";
+    if (c && c.ok) {
+      const txt = (c.texts || {})[row.id], hi = ((c.hints || {}).rules || {})[row.id];
+      if (txt) h += `<span class="sent">${esc(txt)}</span>`;
+      if (hi) h += hi.notes.map(([lv, t]) => ` <span class="hn ${esc(lv)}">${lv === "bad" ? "⚠ " : lv === "warn" ? "⚠ " : "ⓘ "}${esc(t)}</span>`).join("");
+    }
+    const s = st && st.rules[row.id];
+    if (s) h += ` <span class="hn trial">试算：通过 ${pct(s.passed, s.n)}（${s.passed}/${s.n}）${s.only ? `，<b>唯一未通过 ${s.only} 张</b>` : ""}</span>`;
+    el.innerHTML = h;
+  });
+  let j = "";
+  if (c && c.ok && c.hints) {
+    const jt = c.hints.joint, n = +($("#r-count").value || 0);
+    if (jt != null) j = `粗略估计综合通过率（假设各条件独立）：${pct(jt, 1)}` + (n ? `，${n} 张约通过 ${(jt * n).toFixed(jt * n < 10 ? 1 : 0)} 张` : "") +
+      (c.hints.unknown.length ? `；另有 ${c.hints.unknown.length} 条无法预估（看“试算”或运行后的统计）` : "");
+    else if (RULES.some(r => r.on && r.rule.mode === "hard")) j = "必须条件的通过率无法静态预估：用“试算”按以往批次统计";
+  }
+  $("#rule-joint").textContent = j;
+}
+// ---- 试算: evaluate the current rules on stored maps of earlier runs
+$("#rule-trial").addEventListener("click", async () => {
+  const b = $("#rule-trial"); b.disabled = true; $("#trial-out").innerHTML = '<span class="muted">试算中…</span>';
+  try { TRIAL = await api("/api/trial", {request: readRequest()}); renderTrial(); renderHints(); }
+  catch (e) { $("#trial-out").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  finally { b.disabled = false; }
+});
+function statsTable(st, texts, rules) {
+  if (!st || !st.n) return "";
+  const rows = [];
+  (rules || []).forEach((it, k) => {
+    rows.push([it, k + 1, false]);
+    (it.any || []).forEach(m => rows.push([m, "", true]));
+  });
+  return `<table class="stats"><tr><th>#</th><th>条件</th><th>类型</th><th>单项通过率</th><th title="只因这一条没通过的地图数：放宽它就能多通过这么多">瓶颈（唯一未通过）</th><th>测得值 最小 / 中位 / 最大</th></tr>` +
+    rows.map(([it, k, mem]) => {
+      const s = st.rules[it.id] || {n: 0, passed: 0, only: 0};
+      const kind = it.on === false ? "停用" : mem ? "组内" : it.any ? "必须（任一）" : it.mode === "soft" ? "加分" : "必须";
+      const rate = s.n ? s.passed / s.n : null;
+      const cls = it.mode === "soft" || mem ? "" : rate == null ? "" : rate < 0.05 ? "bad" : rate < 0.3 ? "warnc" : "ok";
+      return `<tr class="${s.only && s.only === Math.max(...Object.values(st.rules).map(x => x.only || 0)) ? "key" : ""}"><td class="num">${k}</td><td>${mem ? "　或 " : ""}${esc((texts || {})[it.id] || it.id)}</td><td>${kind}</td>
+        <td class="num ${cls}">${s.n ? pct(s.passed, s.n) + `（${s.passed}/${s.n}）` : "-"}</td><td class="num">${it.mode === "soft" || mem ? "-" : (s.only || 0)}</td>
+        <td class="num">${s.min == null ? "-" : `${s.min} / ${s.median} / ${s.max}`}</td></tr>`;
+    }).join("") + `<tr><th></th><th>全部必须条件同时满足</th><th></th><th class="num">${pct(st.passed, st.n)}（${st.passed}/${st.n}）</th><th></th><th></th></tr></table>`;
+}
+function renderTrial() {
+  const t = TRIAL;
+  if (!t) { $("#trial-out").innerHTML = ""; return; }
+  let h = `<div class="muted">按以往 ${t.runs.length} 个批次（同脚本、同尺寸）里存了摘要的 ${t.maps} 张图重新判断，不重新生成地图${t.no_probe ? `；${t.no_probe} 张旧结果没有摘要，未计入` : ""}${t.limited ? "；只取前 50000 张" : ""}。</div>`;
+  if (!t.maps) h += `<p class="muted">没有可用的地图：先用当前脚本和尺寸刷一批（新版本刷出的每张图都会存摘要）。</p>`;
+  h += statsTable(t.stats, t.texts, t.rules);
+  if (t.top && t.top.length) h += `<details><summary>通过的图（按分数，前 ${t.top.length} 张）</summary><table class="rows"><tr><th>分数</th><th>种子</th><th>文明</th><th>批次</th></tr>` +
+    t.top.map(x => `<tr class="r" data-trun="${esc(x.run)}" data-ttag="${esc(x.tag)}"><td class="num">${x.score}</td><td class="seed">${esc(x.map_seed)} / ${esc(x.game_seed)}</td><td>${esc(x.civ_zh || "")}</td><td class="muted">${esc(x.run)}</td></tr>`).join("") + "</table></details>";
+  $("#trial-out").innerHTML = h;
+}
+$("#trial-out").addEventListener("click", e => { const tr = e.target.closest("[data-trun]"); if (tr) openDetail(tr.dataset.trun, tr.dataset.ttag); });
 function defaultRequest() {
   const size = META.sizes.find(s => s.type === "MAPSIZE_HUGE") || META.sizes[0];
   return {script: META.scripts.length ? META.scripts[0].script : "", size: size.type, majors: size.majors, city_states: size.city_states,
-          human: "", seeds: {mode: "random", count: 20}, workers: ENV ? ENV.workers : 2, filter: {require: {}, key_city_states: []}};
+          human: "", seeds: {mode: "random", count: 20}, workers: ENV ? ENV.workers : 2,
+          filter: {version: 2, rules: clone(META.default_rules || []), key_city_states: []}};
 }
 $("#r-size").addEventListener("change", () => {
   const s = META.sizes.find(x => x.type === $("#r-size").value);
   if (s) { $("#r-majors").value = s.majors; $("#r-cs").value = s.city_states; }
 });
-function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? " ⚠海上出生，不支持" : ""}`; }
+function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? " ⚠海上出生，不能作为玩家（AI 库佩支持）" : ""}`; }
 function renderLeaders() {
   const q = $("#r-leader-q").value.trim().toLowerCase();
   const list = META.leaders.filter(l => !q || (l.leader_zh + l.civ_zh + l.leader + l.civ).toLowerCase().includes(q));
@@ -210,7 +491,7 @@ function renderCS() {
     (!q && avail.length > 40 ? `<span class="muted">…共 ${avail.length} 个，输入搜索</span>` : "");
   $("#cs-sel").innerHTML = KEYCS.length ? KEYCS.map(k => { const c = META.city_states.find(x => x.civ === k);
     return `<span class="chip" data-cs="${esc(k)}" title="点击移除">★ ${esc(c ? c.zh : k)} ✕</span>`; }).join("") : '<span class="muted">未选择（城邦相关条件不检查）</span>';
-  $$(".needkeys").forEach(el => el.style.opacity = KEYCS.length ? 1 : .45);
+  if (META && META.rule_ui) scheduleCheck();
 }
 $("#cs-q").addEventListener("input", renderCS);
 $("#cs-list").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS.push(c); renderCS(); } });
@@ -221,19 +502,11 @@ function seedModeUI() {
   $$(".sm").forEach(tr => tr.classList.toggle("hidden", !tr.classList.contains("sm-" + m)));
 }
 function readRequest() {
-  const mode = $("input[name=seedmode]:checked").value;
-  const req = {};
-  $$("#filter-fields [data-f]").forEach(el => {
-    req[el.dataset.f] = el.type === "checkbox" ? el.checked : el.value;
-  });
-  Object.keys(PICKS).forEach(k => { if ($(`[data-pick="${k}"]`)) req[k] = PICKS[k].slice(); });
-  $$("#filter-fields [data-c]").forEach(el => { if (el.value !== "" && el.value !== "0") (req[el.dataset.c] = req[el.dataset.c] || {})[el.dataset.ck] = el.value; });
-  const score = {};
-  $$("#score-fields [data-s]").forEach(el => score[el.dataset.s] = el.value);
+  const mode = ($("input[name=seedmode]:checked") || {}).value || "random";
   return {script: $("#r-script").value, size: $("#r-size").value, majors: $("#r-majors").value, city_states: $("#r-cs").value,
           human: LEADER, workers: $("#r-workers").value,
           seeds: {mode, count: $("#r-count").value, map_seed: $("#r-mapseed").value, pairs_text: $("#r-pairs").value},
-          filter: {require: req, key_city_states: KEYCS.slice(), score}};
+          filter: readFilter()};
 }
 function applyRequest(r) {
   if (!r) return;
@@ -245,38 +518,32 @@ function applyRequest(r) {
   const s = r.seeds || {};
   $$("input[name=seedmode]").forEach(x => x.checked = x.value === (s.mode || "random"));
   $("#r-count").value = s.count || 20; $("#r-mapseed").value = s.map_seed ?? ""; $("#r-pairs").value = s.pairs_text || "";
-  const f = r.filter || {}, req = f.require || {};
-  applyFilterRequire(req);
-  $$("#score-fields [data-s]").forEach(el => { const v = (f.score || {})[el.dataset.s]; if (v != null && v !== "") el.value = v; });
+  const f = r.filter || {};
+  RULES = rowsFromSpec(f.rules || []);
   KEYCS = (f.key_city_states || []).slice();
-  seedModeUI(); if (META) { renderLeaders(); renderCS(); }
+  TRIAL = null; renderTrial();
+  seedModeUI(); if (META) { renderLeaders(); renderCS(); renderRules(); scheduleCheck(); }
+  if (f.upgrade_error) setMsg($("#rule-msg"), "旧版条件无法转换（" + f.upgrade_error + "），已清空条件", false);
+  else if (f.upgraded) setMsg($("#rule-msg"), "旧版筛选条件已自动转换为条件规则（含原评分权重对应的加分条件）", true);
+  else setMsg($("#rule-msg"), "", true);
 }
-function applyFilterRequire(req, partial) {
-  if (!partial) PICKS = {};
-  META.filter_fields.filter(x => x.kind === "pick").forEach(x => { if (!partial || x.key in req) PICKS[x.key] = (req[x.key] || []).slice(); });
-  $$("#filter-fields [data-c]").forEach(el => { if (!partial || el.dataset.c in req) { const v = (req[el.dataset.c] || {})[el.dataset.ck]; el.value = v == null ? "" : v; } });
-  renderPicks();
-  $$("#filter-fields [data-f]").forEach(el => {
-    if (partial && !(el.dataset.f in req)) return;
-    const fd = META.filter_fields.find(x => x.key === el.dataset.f) || {};
-    const v = el.dataset.f in req ? req[el.dataset.f] : fd.default;
-    if (el.type === "checkbox") el.checked = v == null ? !!fd.default : !!v;
-    else if (el.tagName === "SELECT") el.value = v === true ? "yes" : v === false ? "no" : (v || "");
-    else el.value = v == null ? "" : v;
-  });
-}
+const builtinPresets = () => (META.builtin_presets || []).filter(b => !b.requires || listOf(b.requires).length);
 function renderPresets() {
   const p = META.presets || {};
-  const bi = (META.builtin_presets || []).filter(b => !b.requires || listOf({source: b.requires}).length);
+  const bi = builtinPresets();
   $("#preset-sel").innerHTML = `<option value="">（选择预设）</option>` +
-    (bi.length ? `<optgroup label="内置（只改对应的筛选条件）">` + bi.map((b, i) => `<option value="builtin:${i}" title="${esc(b.note || "")}">${esc(b.name)}</option>`).join("") + "</optgroup>" : "") +
+    (bi.length ? `<optgroup label="内置（替换当前条件）">` + bi.map((b, i) => `<option value="builtin:${i}" title="${esc(b.note || "")}">${esc(b.name)}</option>`).join("") + "</optgroup>" : "") +
     `<optgroup label="我的预设">` + Object.keys(p).sort().map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("") + "</optgroup>";
 }
 $("#preset-load").addEventListener("click", () => {
   const n = $("#preset-sel").value;
   if (n.startsWith("builtin:")) {
-    const bi = (META.builtin_presets || []).filter(b => !b.requires || listOf({source: b.requires}).length)[+n.slice(8)];
-    if (bi) { applyFilterRequire((bi.filter || {}).require || {}, true); setMsg($("#preset-msg"), "已套用内置预设：" + bi.name + "（" + (bi.note || "") + "）", true); }
+    const bi = builtinPresets()[+n.slice(8)];
+    if (bi) {
+      if (RULES.length && !confirm("内置预设会替换当前全部条件，继续？")) return;
+      RULES = rowsFromSpec(clone(bi.filter.rules)); renderRules(); scheduleCheck();
+      setMsg($("#preset-msg"), "已套用内置预设：" + bi.name + "（" + (bi.note || "") + "）", true);
+    }
     return;
   }
   if (n && META.presets[n]) { applyRequest(META.presets[n]); $("#preset-name").value = n; setMsg($("#preset-msg"), "已载入", true); }
@@ -300,7 +567,7 @@ $("#run-start").addEventListener("click", async () => {
 });
 
 // ------------------------------------------------------------------ runs & results
-let CUR = null, ROWS = [], RUNINFO = null, POLL = null, SORT = {key: "score", asc: false};
+let CUR = null, ROWS = [], RUNINFO = null, POLL = null, SORT = {key: "score", asc: false}, RSTATS = null;
 const STATUS_ZH = {running: "运行中", done: "已完成", stopped: "已停止", interrupted: "已中断（可继续）", failed: "失败", unknown: "未知"};
 async function loadRuns() {
   const j = await api("/api/runs");
@@ -325,17 +592,37 @@ async function pollRun(reset) {
   if (reset) ROWS = [];
   ROWS = ROWS.concat(j.rows);
   RUNINFO = j.run;
+  RSTATS = j.rule_stats || null;
+  $("#run-rulestats").innerHTML = RSTATS ? `<details open><summary><b>条件统计</b> <span class="muted">每条条件单独的通过率、只因它没通过的地图数（瓶颈），以及全部必须条件同时满足的比例</span></summary>` +
+    statsTable(RSTATS.stats, RSTATS.texts, RSTATS.rules) + "</details>" : "";
   const p = j.progress, r = j.run;
+  const opt = $("#run-sel").selectedOptions[0];   // keep the picker label in step with the live progress
+  if (opt && opt.value === id) opt.textContent = opt.textContent.replace(/ · \d+\/\d+ · 通过 \d+ · [^·]+$/, ` · ${p.done}/${p.total} · 通过 ${p.passed} · ${STATUS_ZH[r.status] || r.status}`);
   $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}</div>
     <div class="muted">条件：${esc(r.filter_text || "-")}</div>`;
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;
   $("#run-prog").innerHTML = `<b class="${r.status === "running" ? "warnc" : (r.status === "done" ? "ok" : "")}">${esc(STATUS_ZH[r.status] || r.status)}</b> · 完成 ${p.done}/${p.total} · 通过 <span class="ok">${p.passed}</span> · 跳过 ${p.skipped} · 出错 ${p.errors}` +
-    (p.maps_per_min ? ` · ${p.maps_per_min} 张/分钟` : "") + eta;
+    (p.maps_per_min ? ` · ${p.maps_per_min} 张/分钟` : "") + eta + timingText(r, p);
   $("#run-stop").disabled = r.status !== "running";
   $("#run-resume").disabled = !(r.status === "stopped" || r.status === "interrupted" || r.status === "failed");
   if (j.rows.length || reset) renderRows();
   if (r.status === "running") POLL = setTimeout(() => pollRun(), 2000);
+}
+// Average waiting time per generated map and per passing map. Rows written by the roller carry "wall" = wall clock
+// since the previous finished row (their sum is the real run time, also across stop / resume). Older rows only have
+// their own process time; with N workers side by side the wall time per map is about that divided by N.
+function fmtDur(s) { return s >= 3600 ? (s / 3600).toFixed(1) + " 小时" : s >= 90 ? (s / 60).toFixed(1) + " 分钟" : s.toFixed(1) + " 秒"; }
+function timingText(r, p) {
+  const t = ROWS.filter(x => (x.status === "pass" || x.status === "fail") && x.seconds > 0);
+  if (!t.length) return "";
+  const sum = t.reduce((a, x) => a + x.seconds, 0), par = Math.max(1, Math.min(+r.workers || 1, t.length));
+  const exact = t.every(x => x.wall != null);
+  const wall = exact ? ROWS.reduce((a, x) => a + (x.wall || 0), 0) : sum / par;
+  const np = t.filter(x => x.status === "pass").length, ab = exact ? "" : "约 ";
+  return `<br><span class="muted" title="${exact ? "按实际运行时间计算" : "旧批次没有记录实际运行时间，按每张图的生成用时和并行进程数估算"}">` +
+    `总用时 ${ab}${fmtDur(wall)} · 平均每张图 ${ab}<b>${fmtDur(wall / t.length)}</b>（单张生成 ${fmtDur(sum / t.length)}，${par} 进程并行）· ` +
+    (np ? `平均每张通过的图 ${ab}<b>${fmtDur(wall / np)}</b>（通过率 ${(100 * np / t.length).toFixed(1)}%）` : "还没有通过的图") + `</span>`;
 }
 const COLS = [
   ["#", null], ["结果", "status"], ["分数", "score"], ["地图种子 / 游戏种子", "map_seed"], ["文明（领袖）", "civ_zh"],
@@ -343,6 +630,18 @@ const COLS = [
   ["3环锤", "r3_prod"], ["3环粮", "r3_food"], ["最近文明", "nearest_major"], ["9环奢侈", "lux_types_r9"], ["9环村庄", "goody_r9"],
   ["淡水格", "fresh"], ["山脉格", "mtn"], ["行业（可开种数）", "ind"], ["自然奇观", "nw"], ["战略（格）", "strat"], ["未通过原因", "fails"], ["耗时", "seconds"],
 ];
+const LEGACY_COLS = new Set(["fresh", "mtn", "ind", "nw", "strat"]);
+function ruleCols() {   // one column per rule of the run (leaf rules, groups shown through their members)
+  if (!RSTATS) return [];
+  const out = [];
+  RSTATS.rules.forEach((it, k) => {
+    if (it.on === false) return;
+    if (it.any) it.any.forEach((m, j) => out.push({id: m.id, label: `#${k + 1}${"abcdefghij"[j]}`, rule: m}));
+    else out.push({id: it.id, label: `#${k + 1}`, rule: it});
+  });
+  return out;
+}
+function ruleOf(r, id) { const e = (r.rules || []).find(x => x[0] === id); return e || null; }
 const zhOf = (src, k) => { const e = ((META && META.lists) || {})[src]; const x = e && e.find(y => y.key === k); return x ? x.zh : k; };
 function indText(m) {
   const i = m.ind; if (!i) return "-";
@@ -358,6 +657,7 @@ function val(r, k) {
   if (k === "score") return r.score ?? -1e9;
   if (k === "map_seed" || k === "civ_zh" || k === "seconds") return r[k];
   if (k === "fails") return (r.fails || []).length;
+  if (k.startsWith("rule:")) { const e = ruleOf(r, k.slice(5)); return e ? (e[2] == null ? -1e9 : e[2]) : -2e9; }
   if (k === "key") return m.nearest_key_cs ?? 999;
   if (k === "ind") return m.ind ? m.ind.q : -1;
   if (k === "nw") return m.nw ? m.nw.n : -1;
@@ -374,7 +674,12 @@ function renderRows() {
     const c = (x > y) - (x < y);
     return SORT.asc ? c : -c;
   });
-  const th = COLS.map(([t, key]) => `<th data-k="${key || ""}" class="${key === SORT.key ? "sorted" + (SORT.asc ? " asc" : "") : ""}">${esc(t)}</th>`).join("");
+  const rc = ruleCols();
+  const legacy = ROWS.some(r => r.metrics && (r.metrics.ind || r.metrics.strat)) || !RSTATS;
+  const cols = COLS.filter(([, key]) => legacy || !LEGACY_COLS.has(key));
+  const thc = ([t, key, tip]) => `<th data-k="${key || ""}" title="${esc(tip || "")}" class="${key === SORT.key ? "sorted" + (SORT.asc ? " asc" : "") : ""}">${esc(t)}</th>`;
+  const fi = cols.findIndex(c => c[1] === "fails");
+  const th = cols.slice(0, fi).map(thc).join("") + rc.map(c => thc([c.label, "rule:" + c.id, (RSTATS.texts || {})[c.id] || ""])).join("") + cols.slice(fi).map(thc).join("");
   const body = rows.map((r, i) => {
     const m = r.metrics || {};
     const pair = `${r.map_seed} ${r.game_seed}`;
@@ -390,11 +695,14 @@ function renderRows() {
       <td>${yn(m.coastal)}</td><td>${yn(m.river)}</td><td>${yn(m.fresh_water)}</td>
       <td class="num">${dash(m.r3_prod)}</td><td class="num">${dash(m.r3_food)}</td><td class="num">${dash(m.nearest_major)}</td>
       <td class="num">${dash(m.lux_types_r9)}</td><td class="num">${dash(m.goody_r9)}</td>
-      <td class="num" title="${m.fresh_n ? m.fresh_n + " 环内淡水陆地格" : ""}">${dash(m.fresh)}</td><td class="num" title="${m.mtn_n ? m.mtn_n + " 环内山脉格" : ""}">${dash(m.mtn)}</td>
-      <td title="所选类别中、N 环内同种≥M 个的资源种数">${esc(indText(m))}</td><td class="num" title="${esc(m.nw ? (m.nw.list || []).map(x => zhOf("natural_wonders", x[0]) + x[1] + "环").join("、") : "")}">${m.nw ? m.nw.n : "-"}</td><td>${esc(stratText(m))}</td>
+      ${legacy ? `<td class="num" title="${m.fresh_n ? m.fresh_n + " 环内淡水陆地格" : ""}">${dash(m.fresh)}</td><td class="num" title="${m.mtn_n ? m.mtn_n + " 环内山脉格" : ""}">${dash(m.mtn)}</td>
+      <td title="所选类别中、N 环内同种≥M 个的资源种数">${esc(indText(m))}</td><td class="num" title="${esc(m.nw ? (m.nw.list || []).map(x => zhOf("natural_wonders", x[0]) + x[1] + "环").join("、") : "")}">${m.nw ? m.nw.n : "-"}</td><td>${esc(stratText(m))}</td>` : ""}
+      ${rc.map(c => { const e = ruleOf(r, c.id); if (!e) return "<td></td>";
+        const soft = c.rule.mode === "soft", v = e[2] == null ? (c.rule.agg && c.rule.agg.fn === "nearest" ? "无" : "-") : e[2];
+        return `<td class="num ${soft ? "" : e[1] ? "ok" : "bad"}" title="${esc((RSTATS.texts || {})[c.id] || "")}">${esc(v)}${soft && e[3] ? `<span class="muted">+${e[3]}</span>` : ""}</td>`; }).join("")}
       <td class="reason">${esc(reason || "")}</td><td class="num">${dash(r.seconds)}s</td></tr>`;
   }).join("");
-  $("#rows").innerHTML = `<tr>${th}</tr>` + (body || `<tr><td colspan="${COLS.length}" class="muted">还没有结果</td></tr>`);
+  $("#rows").innerHTML = `<tr>${th}</tr>` + (body || `<tr><td colspan="${cols.length + rc.length}" class="muted">还没有结果</td></tr>`);
 }
 $("#rows").addEventListener("click", async e => {
   const st = e.target.dataset.star;
@@ -418,6 +726,9 @@ function openDetail(run, tag, title) {
   openReport(`/report/${encodeURIComponent(run)}/${encodeURIComponent(tag)}/scout_report.html`, tag, title);
 }
 function openReport(url, tag, title) {
+  const w = window.open(url, "_blank");            // own tab, the dashboard stays as it is
+  if (w) { try { w.opener = null; } catch (_) {} return; }
+  // pop-up blocked (e.g. after a long regeneration): fall back to the in-page overlay
   $("#detail-title").textContent = (title || "地图详情 ") + tag.replace("m", "地图种子 ").replace("_g", " · 游戏种子 ") + "（首次打开需几秒生成）";
   $("#detail-open").href = url;
   $("#detail-frame").src = url;
@@ -484,7 +795,7 @@ function renderFavs() {
       <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span></td>
       <td>${esc(s.human_zh || (s.human ? s.human : "随机"))}${r.civ_zh ? `<br><span class="muted">${esc(r.civ_zh)}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</span>` : ""}</td>
       <td>${esc(MODS_ZH(s.post_mods))}</td>
-      <td class="fm">${esc(favMetrics(r)) || '<span class="muted">（分享码导入，打开报告后可见）</span>'}${fp}</td>
+      <td class="fm">${esc(favMetrics(r)) || '<span class="muted">（分享码导入，打开报告后可见）</span>'}${fp}${f.filter_text ? `<details><summary class="muted">当时的条件</summary>${esc(f.filter_text)}</details>` : ""}</td>
       <td><textarea class="fnote" data-fnote="${esc(f.id)}" rows="2" maxlength="2000" placeholder="备注">${esc(f.note)}</textarea>
         <input class="ftags" data-ftags="${esc(f.id)}" value="${esc((f.tags || []).join(", "))}" placeholder="标签，逗号分隔"></td>
       <td class="muted">${esc(f.created)}</td>
@@ -606,7 +917,7 @@ function renderValDetail(c) {
   else if (r.state === "running") h += `<p class="warnc">验证中：${esc(r.stage || "")}（巨大地图约需 1–2 分钟）</p>`;
   if (r) {
     if (r.state === "done") {
-      h += r.all_equal ? `<p class="ok" style="font-size:18px">全部一致</p>` : `<p class="bad" style="font-size:18px">第一个不一致的阶段：${esc(r.first)}</p>`;
+      h += r.all_equal ? `<p class="ok" style="font-size: 20.5px">全部一致</p>` : `<p class="bad" style="font-size: 20.5px">第一个不一致的阶段：${esc(r.first)}</p>`;
       h += `<table><tr><th>阶段</th><th>不一致格数</th></tr>` + Object.entries(r.counts || {}).map(([s, n]) =>
         `<tr class="${s === r.first ? "key" : ""}"><td>${esc(s)}</td><td class="num">${n ? `<span class="bad">${n}</span>` : '<span class="ok">0</span>'}</td></tr>`).join("") + "</table>";
       h += `<p class="muted">生成用时 ${esc(r.gen_seconds)} 秒，完成于 ${esc(r.finished)}</p><details><summary>对比器完整输出</summary><pre class="out">${esc(r.compare_output || "")}</pre></details>`;
@@ -629,5 +940,5 @@ $("#val-collect").addEventListener("click", async () => { try { await api("/api/
   try { await loadMeta(); } catch (e) { setMsg($("#run-msg"), "载入表单数据失败：" + e.message, false); }
   try { await loadFavs(); } catch (e) { /* shown on the favourites page */ }
   const t = (location.hash || "").slice(1);
-  showTab(["env", "req", "mods", "runs", "fav", "val"].includes(t) ? t : "req");
+  showTab(t || "req");
 })();

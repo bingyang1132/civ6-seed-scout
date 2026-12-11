@@ -78,7 +78,7 @@ class StoreTest(unittest.TestCase):
         for bad in ({"format": "x"}, dict(doc, version=2), dict(doc, items="x"), dict(doc, items=[{"setup": {}}]),
                     dict(doc, items=[dict(doc["items"][0], tags=["x" * 31])]),
                     dict(doc, items=[dict(doc["items"][0], note=123)]),
-                    dict(doc, items=[dict(doc["items"][0], result={"a": [[[[[[[[1]]]]]]]]})])):
+                    dict(doc, items=[dict(doc["items"][0], result={"a": [[[[[[[[[[[[1]]]]]]]]]]]]})])):
             with self.assertRaises(fav.FavError):
                 fav.parse_export(bad)
 

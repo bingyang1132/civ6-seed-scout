@@ -9,6 +9,8 @@
 
 它不包含任何游戏文件：运行时直接读取你电脑上已安装的游戏、模组和游戏缓存数据库。
 
+创意工坊介绍页：<https://steamcommunity.com/sharedfiles/filedetails/?id=3854550421>
+
 ### 能做什么
 
 - 批量刷图：选地图脚本（千河 Rivers、大草原 Great_Steppe 等）、尺寸、你的领袖、种子范围、并行数。
@@ -24,6 +26,7 @@
 - Steam 版《文明6》**1.0.12.74**，并安装 **风云变幻（Gathering Storm）**。其它版本会被构建校验拒绝。
 - 用你要刷图的模组组合**至少开过一局游戏**（游戏才会写出缓存数据库）。
 - 支持的地图生成后改图模组：Sukritact's Oceans、BD - Wetlands。
+- AI 抽到库佩（海上出生）的局也会生成；你自己选库佩的局不支持（记为跳过）。
 
 限制和已知差异见 [docs/limitations.md](docs/limitations.md)。
 
@@ -32,7 +35,7 @@
 1. 从 [Releases](../../releases) 下载 `Civ6SeedScout-<版本>-win64.zip`，解压到任意文件夹（路径可以含空格和中文）。
 2. 双击 `SeedScout.exe`（或 `SeedScout.bat`）。会打开控制台窗口，并在浏览器打开刷图器页面。
    程序没有数字签名，SmartScreen 提示时点“更多信息” → “仍要运行”。
-3. 先看“环境检测”页，再到“刷图要求”页开始。详细说明见 [docs/usage.md](docs/usage.md)。
+3. 先看“设置 → 环境检测”页，再到“刷图要求”页开始。详细说明见 [docs/usage.md](docs/usage.md)。
 4. 关闭控制台窗口即退出（后台计算一起结束）。
 
 设置、结果和收藏保存在 `%APPDATA%\AutoCivRoller\`，程序文件夹不会被写入。
@@ -46,7 +49,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.1.0       # 打包 dist\Civ6SeedScout-0.1.0-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.2.0       # 打包 dist\Civ6SeedScout-0.2.0-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`
@@ -88,6 +91,8 @@ It contains no game files: at run time it reads the game, mods and cache databas
   build check.
 - Start **at least one game** with the mod set you want to roll for (the game then writes its cache databases).
 - Supported mods that change the map after map generation: Sukritact's Oceans, BD - Wetlands.
+- Games where an AI drew Kupe (ocean-start leader) are generated; playing Kupe yourself is not supported
+  (such games are recorded as skipped).
 
 Limitations: [docs/limitations.md](docs/limitations.md).
 

@@ -4,7 +4,9 @@
   python scout_job.py report   --engine-dir <mapgen> --map <session out dir> --filter <spec.json> --out <dir>
 
 <session out dir> may be a full or a --lite session.py output (lite: grid.npz + meta.json, read via litemap).
-evaluate writes {"pass", "score", "fails", "metrics", "civ_zh", "leader_zh", "start", "summary"}.
+evaluate writes {"pass", "score", "fails", "metrics", "rules", "probe", "civ_zh", "leader_zh", "summary"}
+(rules = per-rule [[id, pass, value, soft score]]; probe = filters.encode_probe of the map's rule table, used by
+the app's 试算 to re-evaluate other rule lists later).
 report writes <dir>/scout_report.html (+ png, scout.json) with the filter verdict at the top.
 """
 import argparse
@@ -36,7 +38,6 @@ def _load(map_dir):
 def _spec(path):
     with open(path, encoding="utf-8") as f:
         spec = json.load(f)
-    spec.setdefault("require", {})
     return spec
 
 
@@ -50,6 +51,7 @@ def evaluate(map_dir, spec):
     cs_near = [{"zh": r["civ_zh"], "dist": r["dist"], "land": r["land_reachable"]}
                for r in a["city_states"] if r.get("plot", -1) >= 0][:3]
     row = {"pass": ev["pass"], "score": ev["score"], "fails": ev["fails"], "metrics": ev["metrics"],
+           "rules": ev["rules"], "probe": ev["probe"],
            "civ_zh": s.get("civ_zh"), "leader_zh": s.get("leader_zh"),
            "summary": {"terrain": s.get("terrain_zh"), "coastal": w["coastal"], "river": w["river"],
                        "fresh_water": w["fresh_water"], "foreign": nf["dist"] if nf else None,

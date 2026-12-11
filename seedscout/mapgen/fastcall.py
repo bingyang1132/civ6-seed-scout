@@ -53,6 +53,7 @@ def install_trampoline(state, fallback):
     _mgfast.setup({k: _addr(a[k]) for k in names}, state.L, state.to_py, state.push, hks._ERR)
 
     def _push_pyfunc(fn, name):
+        slot_names.append(name)
         cb = hks.lua_CFunction(_mgfast.new_slot(fn))
         state._cbs.append(cb)
         base = a["lua_gettop"](state.L)
@@ -70,6 +71,22 @@ def install_trampoline(state, fallback):
 
 def stats():
     return None if _mgfast is None else _mgfast.stats()
+
+
+slot_names = []          # trampoline slot k -> registered native name (profiling)
+
+
+def timing_report():
+    """Per-native call counts and seconds (needs _mgfast.set_timing(True) before the run): list of
+    (name, calls, seconds, fast_calls, fast_seconds) sorted by seconds, plus totals."""
+    t = _mgfast.timing()
+    f = float(t["freq"])
+    rows = []
+    for k, (c, ticks, fc, fticks) in enumerate(t["slots"]):
+        if c:
+            rows.append((slot_names[k] if k < len(slot_names) else "slot%d" % k, c, ticks / f, fc, fticks / f))
+    rows.sort(key=lambda r: -r[2])
+    return rows, {"outer_s": t["outer_ticks"] / f, "arena_s": t["arena_ticks"] / f}
 
 
 # ---------------------------------------------------------------------------------------------- fast natives
@@ -128,7 +145,7 @@ def _tables(world, gi, yields):
     import features
     chf_ok = int(all(r.get("Index") == k for k, r in enumerate(frows)))
     links = features._links(world)
-    ff = {"flags": [], "mx": [], "mn": [], "nwd": [], "tiles": []}
+    ff = {"flags": [], "mx": [], "mn": [], "nwd": [], "tiles": [], "shape": []}
     fm_adj_t, fm_not_adj_t, fm_valid_t = bytearray(nF * nT), bytearray(nF * nT), bytearray(nF * nT)
     fm_adj_f = bytearray(nF * nF)
     nn_off, nn_list = [0], []
@@ -143,6 +160,10 @@ def _tables(world, gi, yields):
         ff["mn"].append(int(g("MinDistanceLand", 0) or 0))
         ff["nwd"].append(int(g("MinDistanceNW", 0) or 0))
         ff["tiles"].append(int(g("Tiles", 1) or 0))
+        # features._shape: the two custom shapes outside world-builder maps
+        cp = g("CustomPlacement")
+        ff["shape"].append(1 if (ff["tiles"][-1] == 3 and cp == "PLACEMENT_ZHANGYE_DANXIA") else
+                           2 if (ff["tiles"][-1] == 4 and cp == "PLACEMENT_RORAIMA") else 0)
         for key, mat, width in (("adj_t", fm_adj_t, nT), ("not_adj_t", fm_not_adj_t, nT), ("valid_t", fm_valid_t, nT),
                                 ("adj_f", fm_adj_f, nF)):
             for v in lk[key]:
@@ -160,6 +181,7 @@ def _tables(world, gi, yields):
         "lake_max": int(areas.lake_max_area_size(world)), "ocean_min": int(areas.ocean_min_water_size(world)),
         "t_water": b(flags["water"]), "t_hills": b(flags["hills"]), "t_imp": b(flags["impassable"]),
         "f_imp": b(r.get("Impassable", 0) for r in frows), "f_nw": b(r.get("NaturalWonder") for r in frows),
+        "f_fresh": b(r.get("AddsFreshWater", 0) for r in frows), "ff_shape": i32(ff["shape"]),
         "f_nores": b(r.get("NoResource") for r in frows), "f_dbl": b(yields.f_double),
         "r_noriver": b(r.get("NoRiver") for r in rrows), "r_lake": b(r.get("LakeEligible") for r in rrows),
         "r_reqriver": b(r.get("RequiresRiver") for r in rrows), "r_adjland": b(r.get("AdjacentToLand") for r in rrows),
@@ -255,3 +277,64 @@ if SHADOW:
         for k, v in shadow_counts.items():
             if v[2] is not None:
                 print("  first mismatch", k, v[2], file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------------------------- round 4
+# More FastNatives (registered through wrap_registrar) and world kernels: C replacements for pure areas.*
+# functions and startpos.Yields.get that fall back to the original Python function outside the plain case.
+FAST_REGISTERED = ("map_GetPlotDistance", "tb_GetAdjacentFeatureCount")
+KERNELS = ("plot_is_water", "plot_is_impassable", "river_crossing_count", "is_coastal_land", "is_lake",
+           "is_adjacent_to_land", "is_fresh_water", "plot_xy_with_range_check", "find_second_continent", "find_water",
+           "plot_distance", "plot_distance_idx")
+_ORIG = {}
+
+
+def _install_kernels(session):
+    import areas
+    w = session.world
+    wd = w.__dict__
+    for name in KERNELS:
+        orig = _ORIG.setdefault(name, getattr(areas, name))
+        k = _mgfast.kernel(name, orig, w, wd)
+        setattr(areas, name, _shadow("k:" + name, k, orig) if SHADOW else k)
+    y = session.sp.yields
+    if y.__dict__.get("get") is None:          # bound method of this Yields object (startpos.Yields.get)
+        orig = y.get
+        k = _mgfast.kernel("Yields.get", orig, None, y.w.__dict__)
+        y.get = _shadow("k:Yields.get", k, orig) if SHADOW else k
+
+
+def _install_rng(session):
+    """C LoggedRandom.get for TerrainBuilder.GetRandomNumber and for the GameCore hook (nativefrac):
+    same seed update, counters and trace tuples as rng.LoggedRandom.get."""
+    host = getattr(session, "frac_host", None)
+    hook = _mgfast.rng_bind(session.rng.map, host)
+    if host is not None and os.environ.get("MAPGEN_NO_C_FRAC_RNG") != "1":
+        import struct
+        import gamecore_host as gch
+        target = host.gc.base + gch.OFF_RANDOM_GET
+        cur = ctypes.string_at(target, 12)
+        if cur[:2] == b"\x48\xB8" and cur[10:] == b"\xFF\xE0":
+            gch._write_mem(target + 2, struct.pack("<Q", hook))
+
+
+def wrap_registrar(session, reg):
+    """session.build_lua's reg(name, fn): same registration order and names; FAST_REGISTERED natives and
+    tb_GetRandomNumber become C FastNatives (fallback = the given Python function), and the world kernels / C RNG
+    are installed. Without the extension (or MAPGEN_NO_FASTNATIVES=1) reg is returned unchanged."""
+    if _world_setup(session) is None:
+        return reg
+    r4 = os.environ.get("MAPGEN_NO_R4") != "1"       # MAPGEN_NO_R4=1: the round-3 fast paths only (comparisons)
+    _mgfast.set_layout(r4)
+    if not r4:
+        return reg
+    _install_kernels(session)
+    _install_rng(session)
+
+    def r(name, fn):
+        if name in FAST_REGISTERED:
+            fn = _wrap(name, fn)
+        elif name == "tb_GetRandomNumber":
+            fn = _mgfast.fast_native(name, fn)      # side effects: never shadowed
+        return reg(name, fn)
+    return r

@@ -36,7 +36,14 @@ import hidmeta  # noqa: E402
 import paths  # noqa: E402
 import validate  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+# shown on the 关于 page and in the footer
+LINKS = {"author": "bingyang1132",
+         "github": "https://github.com/bingyang1132/civ6-seed-scout",
+         "releases": "https://github.com/bingyang1132/civ6-seed-scout/releases",
+         "issues": "https://github.com/bingyang1132/civ6-seed-scout/issues",
+         "workshop": "https://steamcommunity.com/sharedfiles/filedetails/?id=3854550421",
+         "license": "MIT"}
 MAX_BODY = 4 * 1024 * 1024
 
 
@@ -115,12 +122,154 @@ class App:
             m = {"scripts": gamedata.map_scripts(f["mods_dir"]["value"], loc),
                  "sizes": gamedata.map_sizes(f["config_db"]["value"] if f["config_db"]["ok"] else None),
                  "leaders": gamedata.leaders(gdb, nm), "city_states": gamedata.city_states(gdb, nm),
-                 "filter_fields": filterspec.FIELDS, "score_fields": filterspec.SCORE_FIELDS,
+                 "rule_ui": filterspec.ui_catalog(), "templates": filterspec.TEMPLATES,
+                 "default_rules": filterspec.default_rules(),
                  "default_key_city_states": [], "cpu_count": os.cpu_count() or 2,
-                 "lists": lists, "builtin_presets": filterspec.BUILTIN_PRESETS,
+                 "lists": lists, "builtin_presets": filterspec.builtin_presets(),
                  "fingerprint": hidmeta.fingerprint(gdb)}
             self._meta, self._meta_key = m, (key, mt)
             return m
+
+    def valid_lists(self):
+        """{source: set of keys} of the meta lists (None when this DB has no such data) for rule validation."""
+        out = {}
+        for k, v in self.meta()["lists"].items():
+            if isinstance(v, list):
+                out[k] = {e["key"] for e in v} or None
+        return out
+
+    def list_names(self):
+        out = {k: {e["key"]: e["zh"] for e in v} for k, v in self.meta()["lists"].items() if isinstance(v, list)}
+        out.setdefault("city_states", {}).update({c["civ"]: c["zh"] for c in self.meta()["city_states"]})
+        return out
+
+    def cs_valid(self):
+        return {c["civ"] for c in self.meta()["city_states"]} or None
+
+    def build_filter(self, form):
+        return filterspec.build_spec(form or {}, self.cs_valid(), self.valid_lists())
+
+    def upgrade_request(self, req):
+        """Stored request (preset / last request) with its filter converted to the version-2 rule form."""
+        if not isinstance(req, dict):
+            return req
+        r = dict(req)
+        r["filter"] = filterspec.upgrade_form(req.get("filter"), self.valid_lists())
+        return r
+
+    def check_rules(self, req):
+        """Validation + sentences + feasibility hints of a request's rule list (the request page calls this on
+        every edit). Never raises for invalid rules: returns {"error"}."""
+        req = req if isinstance(req, dict) else {}
+        try:
+            spec = self.build_filter(req.get("filter"))
+        except (filterspec.SpecError, ValueError) as e:
+            return {"ok": False, "error": str(e)}
+        lists = self.meta()["lists"]
+        sizes = {x["type"]: x for x in self.meta()["sizes"]}
+        size = req.get("size") if req.get("size") in sizes else "MAPSIZE_HUGE"
+
+        def num(v, d):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return d
+        ctx = filterspec.hint_context(lists, size, num(req.get("majors"), (sizes.get(size) or {}).get("majors")),
+                                      num(req.get("city_states"), (sizes.get(size) or {}).get("city_states")),
+                                      spec["key_city_states"])
+        import filters
+        return {"ok": True, "rules": spec["rules"], "texts": filterspec.rule_texts(spec, self.list_names()),
+                "hints": filterspec.hints(spec, ctx), "early": filters.early_rules(spec)}
+
+    def run_dir(self, run_id):
+        if not engine_mod.RUN_ID_RX.match(run_id or ""):
+            raise ValueError("无效的批次编号")
+        d = os.path.join(self.p("runs_dir"), run_id)
+        if not os.path.isdir(d):
+            raise ValueError("批次不存在")
+        return d
+
+    def raw_rows(self, run_id):
+        """(run.json, raw result rows incl. probes) of a run of either engine."""
+        d = self.run_dir(run_id)
+        meta = engine_mod._read_json(os.path.join(d, "run.json")) or {}
+        if meta.get("engine") == "roll":
+            rows = []
+            for x in engine_mod._read_jsonl(os.path.join(d, "results.jsonl")):
+                try:
+                    x["tag"] = engine_mod.tag_of(int(x["map_seed"]), int(x["game_seed"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                rows.append(x)
+        else:
+            rows = engine_mod._read_jsonl(os.path.join(d, "rows.jsonl"))
+        return meta, rows
+
+    def trial(self, req, run_ids=None, max_maps=50000):
+        """试算: evaluate the request's rules on the stored probes of earlier runs (same script + size unless run
+        ids are given) without regenerating anything."""
+        import filters
+        spec = self.build_filter((req or {}).get("filter"))
+        keys = set(spec["key_city_states"])
+        eng = self.get_engine()
+        runs = eng.list_runs()
+        if run_ids:
+            if not isinstance(run_ids, list) or len(run_ids) > 500:
+                raise ValueError("批次列表格式错误")
+            want = set(map(str, run_ids))
+            runs = [r for r in runs if r["id"] in want]
+        else:
+            runs = [r for r in runs if r.get("script") == req.get("script") and r.get("size") == req.get("size")]
+        results, used, no_probe, bad = [], [], 0, 0
+        for r in runs:
+            try:
+                _meta, rows = self.raw_rows(r["id"])
+            except ValueError:
+                continue
+            n0 = len(results)
+            for x in rows:
+                if x.get("status") not in ("pass", "fail"):
+                    continue
+                pr = x.get("probe")
+                if not pr:
+                    no_probe += 1
+                    continue
+                if len(results) >= max_maps:
+                    break
+                try:
+                    ev = filters.evaluate_world(filters.decode_probe(pr), spec, keys, names=lambda t: t)
+                except Exception:  # noqa: BLE001  (a damaged row must not stop the trial)
+                    bad += 1
+                    continue
+                results.append({"run": r["id"], "tag": x.get("tag"), "map_seed": x.get("map_seed"),
+                                "game_seed": x.get("game_seed"), "pass": ev["pass"], "score": ev["score"],
+                                "rules": ev["rules"], "fails": ev["fails"][:3], "status": "pass" if ev["pass"] else "fail",
+                                "civ_zh": x.get("civ_zh")})
+            if len(results) > n0:
+                used.append({"id": r["id"], "created": r.get("created"), "maps": len(results) - n0,
+                             "script_zh": r.get("script_zh"), "size_zh": r.get("size_zh")})
+        st = filters.rule_stats(spec["rules"], results)
+        top = sorted((x for x in results if x["pass"]), key=lambda x: -(x["score"] or 0))[:50]
+        for x in top:
+            x.pop("rules", None)
+        return {"maps": len(results), "runs": used, "no_probe": no_probe, "damaged": bad, "stats": st,
+                "texts": filterspec.rule_texts(spec, self.list_names()), "rules": spec["rules"], "top": top,
+                "limited": len(results) >= max_maps}
+
+    def run_rule_stats(self, run_id, rows, meta=None):
+        """Per-rule statistics of a run's rows (for the results page)."""
+        import filters
+        if meta is None:
+            meta = engine_mod._read_json(os.path.join(self.run_dir(run_id), "run.json")) or {}
+        filt = (meta.get("spec") or {}).get("filter") or {}
+        try:
+            spec = filters.upgrade(filt)
+        except (filters.RuleError, ValueError):
+            return None
+        st = filters.rule_stats(spec["rules"], rows)
+        if not st["n"]:
+            return None
+        return {"stats": st, "texts": filterspec.rule_texts(spec, self.list_names()), "rules": spec["rules"]}
 
     def save_cfg(self):
         config.save(self.cfg)
@@ -191,10 +340,8 @@ class App:
         else:
             raise ValueError("请选择种子方式")
         workers = rint(req.get("workers"), 1, max(1, (os.cpu_count() or 2)), "并行数", self.cfg.get("workers") or 1)
-        cs_valid = {c["civ"] for c in meta["city_states"]} or None
-        valid_lists = {k: ({e["key"] for e in v} or None) for k, v in meta["lists"].items()}
-        list_names = {k: {e["key"]: e["zh"] for e in v} for k, v in meta["lists"].items()}
-        filt = filterspec.build_spec(req.get("filter") or {}, cs_valid, valid_lists)
+        list_names = self.list_names()
+        filt = self.build_filter(req.get("filter"))
         filt["player"] = 0
         # mod adaptations
         mm = self.cfg.get("mods") or {}
@@ -211,8 +358,7 @@ class App:
         sp = {"script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
               "majors": majors, "city_states": css, "human": human,
               "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
-              "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, {c["civ"]: c["zh"] for c in meta["city_states"]},
-                                                                list_names),
+              "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, None, list_names),
               "post_mods": post, "mod_list": mod_list,
               "ocean_start_leaders": [l["leader"] for l in meta["leaders"] if l["ocean_start"]],
               "paths": {"python": self.p("python_exe"), "engine_dir": self.p("engine_dir"),
@@ -231,6 +377,11 @@ class App:
         cur = self.meta().get("fingerprint")
         v = dict(it)
         v["share"] = fav.share_code(it)
+        if isinstance(it.get("filter"), dict):
+            try:
+                v["filter_text"] = filterspec.describe(self.build_filter(it["filter"]), None, self.list_names())
+            except (filterspec.SpecError, ValueError):
+                v["filter_text"] = "（条件与本机玩法数据库不符，无法显示）"
         v["fp_match"] = None if not (cur and it.get("fingerprint")) else cur == it["fingerprint"]
         return v
 
@@ -242,7 +393,9 @@ class App:
         meta = engine_mod._read_json(os.path.join(d, "run.json"))
         if not meta:
             raise ValueError("批次不存在")
-        rows = [r for r in self.get_engine().poll(run_id, 0)["rows"] if r.get("tag") == tag]
+        rows = [dict(r) for r in self.get_engine().poll(run_id, 0)["rows"] if r.get("tag") == tag]
+        for r in rows:
+            r.pop("probe", None)
         if not rows:
             raise ValueError("批次里没有这张图")
         return meta, rows[-1]
@@ -410,17 +563,21 @@ class Handler(BaseHTTPRequestHandler):
                                     "config_path": paths.config_path(), "home": A.home,
                                     "engine": {"name": eng.name, "title": eng.title, "choice": A.cfg.get("engine") or "local",
                                                "roll_status": eng.roll_status, "roll_ok": eng.roll_ok},
-                                    "version": VERSION})
+                                    "version": VERSION, "links": LINKS})
         if u.path == "/api/meta":
             m = dict(A.meta())
-            m["presets"] = A.cfg.get("presets") or {}
-            m["last_request"] = A.cfg.get("last_request")
+            m["presets"] = {k: A.upgrade_request(v) for k, v in (A.cfg.get("presets") or {}).items()}
+            m["last_request"] = A.upgrade_request(A.cfg.get("last_request"))
             return self._send(200, m)
         if u.path == "/api/runs":
             return self._send(200, {"runs": A.get_engine().list_runs()})
         if len(parts) == 3 and parts[:2] == ["api", "runs"]:
-            since = int((q.get("since") or ["0"])[0] or 0)
-            return self._send(200, A.get_engine().poll(parts[2], max(0, since)))
+            since = max(0, int((q.get("since") or ["0"])[0] or 0))
+            out = A.get_engine().poll(parts[2], 0)
+            rows = out["rows"]
+            out["rows"] = [{k: v for k, v in r.items() if k != "probe"} for r in rows[since:]]
+            out["rule_stats"] = A.run_rule_stats(parts[2], rows)
+            return self._send(200, out)
         if len(parts) == 4 and parts[0] == "report":
             # /report/<run_id>/<tag>/scout_report.html  (generated on demand)
             eng = A.get_engine()
@@ -502,6 +659,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 eng.resume(parts[2])
             return self._send(200, {"ok": True})
+        if u.path == "/api/rules/check":
+            return self._send(200, A.check_rules(b.get("request")))
+        if u.path == "/api/rules/code":
+            spec = A.build_filter(b.get("filter"))
+            return self._send(200, {"code": filterspec.rules_code(spec), "text": filterspec.describe(spec, None, A.list_names())})
+        if u.path == "/api/rules/decode":
+            f = filterspec.parse_rules_code(b.get("code"), A.cs_valid(), A.valid_lists())
+            return self._send(200, {"filter": f, "text": filterspec.describe(f, None, A.list_names())})
+        if u.path == "/api/trial":
+            return self._send(200, A.trial(b.get("request") or {}, b.get("runs")))
         if u.path.startswith("/api/favorites") or u.path == "/api/share":
             return self._fav_post(u.path, b)
         if u.path == "/api/captures/collect":

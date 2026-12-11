@@ -9,7 +9,8 @@
 
 Implementations
   LocalEngine  (fallback, working): per map, one subprocess chain
-      resolve_players.py  -> real players for the game seed (skips seeds that give an ocean-start leader)
+      resolve_players.py  -> real players for the game seed (skips seeds whose HUMAN is an ocean-start leader;
+                             an AI ocean-start leader such as Kupe is generated normally)
       session.py --lite   -> the map
       app/scout_job.py    -> scout analysis + filter
   RollEngine   (mapgen/roll.py backed): see RollEngine docstring; selected by get_engine() only if roll.py exists
@@ -276,7 +277,13 @@ class LocalEngine:
         out = os.path.join(d, "reports", tag)
         html = os.path.join(out, "scout_report.html")
         if os.path.isfile(html):
-            return html
+            # a cached report is reused unless the report renderer is newer (app updated: new layout)
+            try:
+                rend = os.path.getmtime(os.path.join(engine_dir, "scout", "report_html.py"))
+            except OSError:
+                rend = 0
+            if os.path.getmtime(html) >= rend:
+                return html
         os.makedirs(out, exist_ok=True)
         cmd = [python, os.path.join(paths.APP_DIR, "scout_job.py"), "report", "--engine-dir", engine_dir,
                "--map", mdir, "--filter", os.path.join(d, "filter.json"), "--out", out]
@@ -391,10 +398,10 @@ class LocalEngine:
                     raise EngineError("resolve_players 失败：" + out[-300:])
                 pj = _read_json(players) or {}
                 ocean = set(sp.get("ocean_start_leaders") or [])
-                hit = [x["leader"] for x in pj.get("majors", []) if x.get("leader") in ocean]
                 row["human_leader"] = (pj.get("majors") or [{}])[0].get("leader")
-                if hit:
-                    row.update(status="skipped", reason="海上出生领袖（%s），不支持" % ",".join(hit))
+                # only a HUMAN ocean-start leader (slot 0, also a RANDOM human) is skipped; AI Kupe is generated
+                if row["human_leader"] in ocean:
+                    row.update(status="skipped", reason="玩家是海上出生领袖（%s），不支持" % row["human_leader"])
                     return
                 cmd = [py, os.path.join(eng, "session.py"), "--script", sp["script"], "--size", sp["size"],
                        "--seed", str(m), "--game-seed", str(g), "--players", players, "--lite", "--out", mdir,
@@ -440,7 +447,8 @@ class LocalEngine:
 
 
 class RollEngine(LocalEngine):
-    """mapgen/roll.py-backed engine: one `roll.py` process per run (it resolves players, skips ocean starts,
+    """mapgen/roll.py-backed engine: one `roll.py` process per run (it resolves players, skips games whose human
+    is an ocean-start leader,
     runs session + scout in its own worker processes and appends to <run dir>/results.jsonl; resumable).
 
     Mapping of the app's seed modes: random N -> --count N --rng-seed R (roll uses the game's own convention
@@ -556,7 +564,8 @@ class RollEngine(LocalEngine):
                          "score": x.get("score"), "fails": x.get("fails") or [], "metrics": x.get("metrics") or {},
                          "civ_zh": x.get("civ_zh"), "leader_zh": x.get("leader_zh"), "human_leader": x.get("leader"),
                          "reason": x.get("skip_reason"), "error": x.get("error"),
-                         "seconds": x.get("total_s"), "dir": x.get("dir")})
+                         "seconds": x.get("total_s"), "wall": x.get("wall_s"), "dir": x.get("dir"),
+                         "rules": x.get("rules")})        # per-rule results (filters.evaluate); probes stay on disk
             if isinstance(x.get("postpass"), list):          # post-mapgen scripts that ran (roll.py rows)
                 rows[-1]["postpass"] = x["postpass"]
         return rows
