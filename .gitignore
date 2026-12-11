@@ -1,0 +1,17 @@
+# build output
+/dist/
+__pycache__/
+*.pyc
+# C extension build output (seedscout/mapgen/cext/build.bat)
+/seedscout/mapgen/cext/obj/
+/seedscout/mapgen/cext/*.pyd
+# generated per machine / local runs (never commit game data, captures or logs)
+*.sqlite
+*.Civ6Save
+*.log
+l10n_zh.json
+leader_values_default.json
+/seedscout/mapgen/out/
+/seedscout/mapgen/scout/out/
+/seedscout/mapgen/capture/captures/
+out/

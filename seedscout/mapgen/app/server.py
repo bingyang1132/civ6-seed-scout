@@ -1,0 +1,655 @@
+"""AutoCiv 刷图器: local web app (Python standard library HTTP server, binds 127.0.0.1 only).
+
+    python server.py [--port 0] [--open]        port 0 = pick a free port; --open = open the default browser
+
+Security: listens on 127.0.0.1 only; rejects requests whose Host header is not 127.0.0.1/localhost:<port>;
+POST bodies must be JSON with a same-origin Origin (when the browser sends one); paths from requests are
+validated (config.validate_path_value) and run/report/capture identifiers must match strict patterns; the only
+processes started are the fixed engine commands in engine.py / validate.py.
+"""
+import argparse
+import json
+import mimetypes
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import config  # noqa: E402
+import detect  # noqa: E402
+import engine as engine_mod  # noqa: E402
+import favorites as fav  # noqa: E402
+import filterspec  # noqa: E402
+import gamedata  # noqa: E402
+import hidmeta  # noqa: E402
+import paths  # noqa: E402
+import validate  # noqa: E402
+
+VERSION = "0.1.0"
+MAX_BODY = 4 * 1024 * 1024
+
+
+class App:
+    """State shared by all requests: config, detection cache, engine, validator."""
+
+    def __init__(self):
+        self.home = paths.home_dir()
+        self.cfg = config.load()
+        self.lock = threading.RLock()
+        self._env = None
+        self._env_t = 0
+        self._meta = None
+        self._meta_key = None
+        self._l10n_tried = None
+        self.engine = None
+        self.engine_key = None
+        self.validator = validate.Validator(self.home)
+
+    # ------------------------------------------------------------ environment
+    def env(self, refresh=False):
+        with self.lock:
+            if refresh or self._env is None or time.time() - self._env_t > 30:
+                eng_default = self.cfg["paths"].get("engine_dir") or paths.default_engine_dir()
+                self._env = detect.detect_all(self.cfg["paths"], eng_default, self.home)
+                self._env_t = time.time()
+            return self._env
+
+    def p(self, field):
+        return self.env()["fields"][field]["value"]
+
+    def get_engine(self):
+        runs = self.p("runs_dir")
+        key = (runs, self.p("engine_dir"), self.cfg.get("engine") or "local")
+        with self.lock:
+            if self.engine is None or self.engine_key != key:
+                self.engine = engine_mod.get_engine(runs, self.p("engine_dir"), key[2])
+                self.engine_key = key
+            return self.engine
+
+    def names(self):
+        """scout's Chinese name table (l10n.CACHE: <HOME>/cache/l10n_zh.json, or the development tree's
+        scout/l10n_zh.json). It is built from THIS machine's game + mod text files and is not shipped, so it is
+        built here on first use (a few seconds; once per gameplay DB path). Falls back to raw type names."""
+        sd = os.path.join(self.p("engine_dir"), "scout")
+        try:
+            if sd not in sys.path:
+                sys.path.insert(0, sd)
+            import l10n
+            if not os.path.isfile(l10n.CACHE):
+                with self.lock:
+                    f = self.env()["fields"]
+                    db = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
+                    if db and not os.path.isfile(l10n.CACHE) and self._l10n_tried != db:
+                        self._l10n_tried = db
+                        print("building the name table (first run): %s" % l10n.CACHE, flush=True)
+                        l10n.build(db=db, out=l10n.CACHE, verbose=False)
+                if not os.path.isfile(l10n.CACHE):
+                    return None
+            return l10n.Names(l10n.CACHE)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def meta(self):
+        e = self.env()
+        f = e["fields"]
+        key = tuple(f[k]["value"] for k in ("mods_dir", "gameplay_db", "config_db", "user_dir", "engine_dir"))
+        mt = tuple(os.path.getmtime(v) if v and os.path.isfile(v) else 0 for v in key)
+        with self.lock:
+            if self._meta is not None and self._meta_key == (key, mt):
+                return self._meta
+            nm = self.names()
+            loc = os.path.join(f["user_dir"]["value"], "Cache", "DebugLocalization.sqlite") if f["user_dir"]["value"] else None
+            gdb = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
+            lists = hidmeta.lists(gdb, nm, f["mods_dir"]["value"], loc, f["engine_dir"]["value"])
+            m = {"scripts": gamedata.map_scripts(f["mods_dir"]["value"], loc),
+                 "sizes": gamedata.map_sizes(f["config_db"]["value"] if f["config_db"]["ok"] else None),
+                 "leaders": gamedata.leaders(gdb, nm), "city_states": gamedata.city_states(gdb, nm),
+                 "filter_fields": filterspec.FIELDS, "score_fields": filterspec.SCORE_FIELDS,
+                 "default_key_city_states": [], "cpu_count": os.cpu_count() or 2,
+                 "lists": lists, "builtin_presets": filterspec.BUILTIN_PRESETS,
+                 "fingerprint": hidmeta.fingerprint(gdb)}
+            self._meta, self._meta_key = m, (key, mt)
+            return m
+
+    def save_cfg(self):
+        config.save(self.cfg)
+        self.env(refresh=True)
+
+    # ------------------------------------------------------------ run request -> engine spec
+    def build_run_spec(self, req):
+        if not isinstance(req, dict):
+            raise ValueError("请求格式错误")
+        env, meta = self.env(), self.meta()
+        f = env["fields"]
+        for k in ("engine_dir", "python_exe", "mods_dir"):
+            if not f[k]["ok"]:
+                raise ValueError("环境未就绪：%s" % f[k]["label"])
+        scripts = {s["script"]: s for s in meta["scripts"]}
+        script = req.get("script")
+        if script not in scripts:
+            raise ValueError("请选择地图脚本")
+        sizes = {s["type"]: s for s in meta["sizes"]}
+        size = req.get("size")
+        if size not in sizes:
+            raise ValueError("请选择地图尺寸")
+
+        def rint(v, lo, hi, label, default=None):
+            if v in (None, ""):
+                if default is None:
+                    raise ValueError("%s 不能为空" % label)
+                return default
+            try:
+                x = int(str(v).strip())
+            except ValueError:
+                raise ValueError("%s 应为整数" % label)
+            if not lo <= x <= hi:
+                raise ValueError("%s 应在 %d–%d 之间" % (label, lo, hi))
+            return x
+
+        majors = rint(req.get("majors"), 2, 24, "文明数", sizes[size]["majors"])
+        css = rint(req.get("city_states"), 0, 40, "城邦数", sizes[size]["city_states"])
+        leaders = {l["leader"]: l for l in meta["leaders"]}
+        human = req.get("human") or None
+        if human is not None and human not in leaders:
+            raise ValueError("未知领袖 %s" % human)
+        sd = req.get("seeds") or {}
+        mode = sd.get("mode")
+        I32 = 2 ** 31
+        if mode == "random":
+            seeds = {"mode": mode, "count": rint(sd.get("count"), 1, 100000, "张数")}
+        elif mode == "fixed_map":
+            seeds = {"mode": mode, "map_seed": rint(sd.get("map_seed"), -I32, I32 - 1, "地图种子"),
+                     "count": rint(sd.get("count"), 1, 100000, "张数")}
+        elif mode == "list":
+            pairs = []
+            text = sd.get("pairs_text") or ""
+            if not isinstance(text, str) or len(text) > 2_000_000:
+                raise ValueError("种子列表过长")
+            for ln, line in enumerate(text.replace("，", ",").splitlines(), 1):
+                line = line.split("#")[0].strip()
+                if not line:
+                    continue
+                parts = [x for x in line.replace(",", " ").replace("\t", " ").split(" ") if x]
+                if len(parts) != 2:
+                    raise ValueError("第 %d 行应为“地图种子 游戏种子”" % ln)
+                pairs.append([rint(parts[0], -I32, I32 - 1, "第 %d 行地图种子" % ln),
+                              rint(parts[1], -I32, I32 - 1, "第 %d 行游戏种子" % ln)])
+            if not pairs or len(pairs) > 100000:
+                raise ValueError("种子列表为空或超过 100000 行")
+            seeds = {"mode": mode, "pairs": pairs}
+        else:
+            raise ValueError("请选择种子方式")
+        workers = rint(req.get("workers"), 1, max(1, (os.cpu_count() or 2)), "并行数", self.cfg.get("workers") or 1)
+        cs_valid = {c["civ"] for c in meta["city_states"]} or None
+        valid_lists = {k: ({e["key"] for e in v} or None) for k, v in meta["lists"].items()}
+        list_names = {k: {e["key"]: e["zh"] for e in v} for k, v in meta["lists"].items()}
+        filt = filterspec.build_spec(req.get("filter") or {}, cs_valid, valid_lists)
+        filt["player"] = 0
+        # mod adaptations
+        mm = self.cfg.get("mods") or {}
+        mods_info = env["info"].get("map_mods") or []
+        mod_list = None
+        if mm.get("mode") == "off":
+            post = "none"
+        elif mm.get("mode") == "custom":
+            on = [m["key"] for m in mods_info if m["supported"] and mm.get("custom", {}).get(m["key"])]
+            post = ",".join(on) if on else "none"
+        else:
+            post = "auto"
+            mod_list = env["info"].get("enabled_mod_ids")
+        sp = {"script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
+              "majors": majors, "city_states": css, "human": human,
+              "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
+              "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, {c["civ"]: c["zh"] for c in meta["city_states"]},
+                                                                list_names),
+              "post_mods": post, "mod_list": mod_list,
+              "ocean_start_leaders": [l["leader"] for l in meta["leaders"] if l["ocean_start"]],
+              "paths": {"python": self.p("python_exe"), "engine_dir": self.p("engine_dir"),
+                        "gameplay_db": self.p("gameplay_db") if f["gameplay_db"]["ok"] else None,
+                        "config_db": self.p("config_db") if f["config_db"]["ok"] else None},
+              "request": req}
+        return sp
+
+
+    # ------------------------------------------------------------ favourites
+    def fav_items(self):
+        return fav.load(self.home)
+
+    def fav_view(self, it):
+        """Item + share code + whether its fingerprint matches the current gameplay DB."""
+        cur = self.meta().get("fingerprint")
+        v = dict(it)
+        v["share"] = fav.share_code(it)
+        v["fp_match"] = None if not (cur and it.get("fingerprint")) else cur == it["fingerprint"]
+        return v
+
+    def run_row(self, run_id, tag):
+        """(run.json, row) of one result of a run (any engine)."""
+        if not engine_mod.RUN_ID_RX.match(run_id or "") or not engine_mod.TAG_RX.match(tag or ""):
+            raise ValueError("无效的批次或地图标识")
+        d = os.path.join(self.p("runs_dir"), run_id)
+        meta = engine_mod._read_json(os.path.join(d, "run.json"))
+        if not meta:
+            raise ValueError("批次不存在")
+        rows = [r for r in self.get_engine().poll(run_id, 0)["rows"] if r.get("tag") == tag]
+        if not rows:
+            raise ValueError("批次里没有这张图")
+        return meta, rows[-1]
+
+    def check_setup(self, setup):
+        """Warnings for a favourite's setup on THIS machine (unknown script / leader, unsupported mods)."""
+        meta, env = self.meta(), self.env()
+        w = []
+        if setup["script"] not in {s["script"] for s in meta["scripts"]}:
+            w.append("本机没有地图脚本 %s" % setup["script"])
+        if setup.get("human") and setup["human"] not in {l["leader"] for l in meta["leaders"]}:
+            w.append("本机没有领袖 %s" % setup["human"])
+        pm = setup.get("post_mods") or "auto"
+        if pm not in ("auto", "none"):
+            ok = {m["key"] for m in env["info"].get("map_mods") or [] if m["supported"]}
+            bad = [k for k in pm.split(",") if k not in ok]
+            if bad:
+                w.append("本机不支持模组适配 %s" % ",".join(bad))
+        return w
+
+    def fill_names(self, st):
+        """Chinese names of script / size / leader from this machine's lists (share codes carry only types)."""
+        m = self.meta()
+        sc = {x["script"]: x["zh"] for x in m["scripts"]}
+        sz = {x["type"]: x["zh"] for x in m["sizes"]}
+        ld = {x["leader"]: "%s（%s）" % (x["leader_zh"], x["civ_zh"]) for x in m["leaders"]}
+        st["script_zh"] = st.get("script_zh") or sc.get(st["script"], "")
+        st["size_zh"] = st.get("size_zh") or sz.get(st["size"], "")
+        st["human_zh"] = st.get("human_zh") or (ld.get(st["human"], st["human"]) if st.get("human") else "随机")
+
+    def regenerate(self, it):
+        """Start a one-map run (built-in engine) reproducing a favourite. -> run_id"""
+        st = it["setup"]
+        bad = self.check_setup(st)
+        if bad:
+            raise ValueError("无法重新生成：" + "；".join(bad))
+        filt = it.get("filter") if isinstance(it.get("filter"), dict) else {}
+        req = {"script": st["script"], "size": st["size"], "majors": st["majors"], "city_states": st["city_states"],
+               "human": st.get("human") or "", "workers": 1,
+               "seeds": {"mode": "list", "pairs_text": "%d %d" % (st["map_seed"], st["game_seed"])},
+               "filter": filt}
+        try:
+            spec = self.build_run_spec(req)
+        except (ValueError, filterspec.SpecError):
+            req["filter"] = {"key_city_states": [k for k in st.get("key_city_states") or []
+                                                 if k in {c["civ"] for c in self.meta()["city_states"]}]}
+            spec = self.build_run_spec(req)
+        pm = st.get("post_mods") or "auto"
+        if pm != "auto":
+            spec["post_mods"], spec["mod_list"] = pm, None
+        spec["favorite"] = it["id"]
+        return self.get_engine().local.start_run(spec)
+
+
+APP = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AutoCivRoller/" + VERSION
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # quieter console
+        if os.environ.get("AUTOCIV_ROLLER_VERBOSE"):
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    # ------------------------------------------------------------ helpers
+    def _host_ok(self):
+        port = self.server.server_address[1]
+        host = (self.headers.get("Host") or "").strip().lower()
+        return host in ("127.0.0.1:%d" % port, "localhost:%d" % port)
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        elif isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _err(self, code, msg):
+        self._send(code, {"error": msg})
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            raise ValueError("请求过大")
+        raw = self.rfile.read(n) if n else b""
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
+
+    def _guard(self):
+        if not self._host_ok():
+            self._err(HTTPStatus.FORBIDDEN, "只接受来自本机（127.0.0.1 / localhost）的请求")
+            return False
+        return True
+
+    # ------------------------------------------------------------ dispatch
+    def do_GET(self):
+        if not self._guard():
+            return
+        try:
+            self._get()
+        except (ValueError, engine_mod.EngineError) as e:
+            self._err(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._err(500, "%s: %s" % (type(e).__name__, e))
+
+    def do_POST(self):
+        if not self._guard():
+            return
+        origin = self.headers.get("Origin")
+        port = self.server.server_address[1]
+        if origin and origin.lower() not in ("http://127.0.0.1:%d" % port, "http://localhost:%d" % port):
+            return self._err(HTTPStatus.FORBIDDEN, "跨站请求被拒绝")
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self._err(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "需要 application/json")
+        try:
+            body = self._body()
+        except ValueError as e:
+            return self._err(400, "请求体不是有效 JSON: %s" % e)
+        try:
+            self._post(body)
+        except (ValueError, filterspec.SpecError, engine_mod.EngineError) as e:
+            self._err(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._err(500, "%s: %s" % (type(e).__name__, e))
+
+    def _static(self, rel):
+        rel = rel.lstrip("/") or "index.html"
+        full = os.path.normpath(os.path.join(paths.STATIC_DIR, rel))
+        if not paths.is_within(full, paths.STATIC_DIR) or not os.path.isfile(full):
+            return self._err(404, "not found")
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript",):
+            ctype += "; charset=utf-8"
+        with open(full, "rb") as f:
+            self._send(200, f.read(), ctype)
+
+    def _get(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        parts = [x for x in u.path.split("/") if x]
+        A = APP
+        if u.path in ("/", "/index.html"):
+            return self._static("index.html")
+        if parts[:1] == ["static"]:
+            return self._static("/".join(parts[1:]))
+        if u.path == "/api/env":
+            e = A.env(refresh="refresh" in q)
+            eng = A.get_engine()
+            return self._send(200, {"env": e, "mods": A.cfg["mods"], "workers": A.cfg["workers"],
+                                    "config_path": paths.config_path(), "home": A.home,
+                                    "engine": {"name": eng.name, "title": eng.title, "choice": A.cfg.get("engine") or "local",
+                                               "roll_status": eng.roll_status, "roll_ok": eng.roll_ok},
+                                    "version": VERSION})
+        if u.path == "/api/meta":
+            m = dict(A.meta())
+            m["presets"] = A.cfg.get("presets") or {}
+            m["last_request"] = A.cfg.get("last_request")
+            return self._send(200, m)
+        if u.path == "/api/runs":
+            return self._send(200, {"runs": A.get_engine().list_runs()})
+        if len(parts) == 3 and parts[:2] == ["api", "runs"]:
+            since = int((q.get("since") or ["0"])[0] or 0)
+            return self._send(200, A.get_engine().poll(parts[2], max(0, since)))
+        if len(parts) == 4 and parts[0] == "report":
+            # /report/<run_id>/<tag>/scout_report.html  (generated on demand)
+            eng = A.get_engine()
+            try:
+                html = eng.render_report(parts[1], parts[2], A.p("python_exe"), A.p("engine_dir"))
+            except engine_mod.EngineError as e:
+                return self._send(400, "<meta charset=utf-8><p>%s</p>" % str(e).replace("<", "&lt;"),
+                                  "text/html; charset=utf-8")
+            with open(html, "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if u.path == "/api/favorites":
+            return self._send(200, {"items": [A.fav_view(i) for i in A.fav_items()],
+                                    "fingerprint": A.meta().get("fingerprint"), "path": fav.path(A.home)})
+        if u.path == "/api/captures":
+            v = A.validator
+            return self._send(200, {"captures": v.list(A.p("captures_dir")), "collect": v.collect_job,
+                                    "captures_dir": A.p("captures_dir")})
+        return self._err(404, "not found")
+
+    def _post(self, b):
+        u = urlparse(self.path)
+        parts = [x for x in u.path.split("/") if x]
+        A = APP
+        if u.path == "/api/config/paths":
+            vals = b.get("paths") or {}
+            if not isinstance(vals, dict):
+                raise ValueError("格式错误")
+            with A.lock:
+                for k, v in vals.items():
+                    A.cfg["paths"][k] = config.validate_path_value(k, v)
+                A.save_cfg()
+            return self._send(200, {"ok": True, "env": A.env()})
+        if u.path == "/api/config/mods":
+            keys = {m["key"] for m in A.env()["info"].get("map_mods") or [] if m["supported"]}
+            with A.lock:
+                A.cfg["mods"] = config.validate_mods(b, keys)
+                A.save_cfg()
+            return self._send(200, {"ok": True, "mods": A.cfg["mods"]})
+        if u.path == "/api/config/engine":
+            if b.get("engine") not in ("local", "roll"):
+                raise ValueError("引擎应为 local 或 roll")
+            with A.lock:
+                A.cfg["engine"] = b["engine"]
+                config.save(A.cfg)
+            eng = A.get_engine()
+            return self._send(200, {"ok": True, "engine": eng.name})
+        if u.path == "/api/config/workers":
+            n = int(b.get("workers") or 1)
+            if not 1 <= n <= (os.cpu_count() or 2):
+                raise ValueError("并行数超出范围")
+            with A.lock:
+                A.cfg["workers"] = n
+                config.save(A.cfg)
+            return self._send(200, {"ok": True})
+        if u.path == "/api/presets":
+            name = (b.get("name") or "").strip()
+            if not name or len(name) > 60:
+                raise ValueError("预设名称应为 1–60 个字符")
+            with A.lock:
+                if b.get("delete"):
+                    A.cfg["presets"].pop(name, None)
+                else:
+                    A.build_run_spec(dict(b.get("request") or {}))   # validate before saving
+                    A.cfg["presets"][name] = b.get("request")
+                config.save(A.cfg)
+            return self._send(200, {"ok": True, "presets": A.cfg["presets"]})
+        if u.path == "/api/runs":
+            req = b.get("request") or {}
+            spec = A.build_run_spec(req)
+            with A.lock:
+                A.cfg["last_request"] = req
+                config.save(A.cfg)
+            run_id = A.get_engine().start_run(spec)
+            return self._send(200, {"ok": True, "id": run_id})
+        if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] in ("stop", "resume"):
+            eng = A.get_engine()
+            if parts[3] == "stop":
+                eng.stop(parts[2])
+            else:
+                eng.resume(parts[2])
+            return self._send(200, {"ok": True})
+        if u.path.startswith("/api/favorites") or u.path == "/api/share":
+            return self._fav_post(u.path, b)
+        if u.path == "/api/captures/collect":
+            A.validator.collect(A.p("python_exe"), A.p("engine_dir"), A.p("captures_dir"))
+            return self._send(200, {"ok": True})
+        if len(parts) == 4 and parts[:2] == ["api", "captures"] and parts[3] == "validate":
+            A.validator.start(parts[2], A.p("captures_dir"), A.p("python_exe"), A.p("engine_dir"))
+            return self._send(200, {"ok": True})
+        return self._err(404, "not found")
+
+
+def _fav_post(self, path, b):
+    A = APP
+    try:
+        if path == "/api/share":            # share code of a result row without saving it
+            meta, row = A.run_row(b.get("run_id"), b.get("tag"))
+            it = fav.item_from_run(meta, row, A.meta().get("fingerprint"))
+            return self._send(200, {"share": fav.share_code(it)})
+        with A.lock:
+            items = A.fav_items()
+            by_id = {i["id"]: i for i in items}
+            if path == "/api/favorites/add":
+                meta, row = A.run_row(b.get("run_id"), b.get("tag"))
+                it = fav.item_from_run(meta, row, A.meta().get("fingerprint"))
+                items, added, dup = fav.merge(items, [it])
+                fav.save(A.home, items)
+                k = fav.dedupe_key(it["setup"])
+                cur = next(i for i in items if fav.dedupe_key(i["setup"]) == k)
+                return self._send(200, {"ok": True, "added": bool(added), "item": A.fav_view(cur)})
+            if path == "/api/favorites/update":
+                it = by_id.get(b.get("id"))
+                if not it:
+                    raise fav.FavError("收藏不存在")
+                if "note" in b:
+                    it["note"] = fav._str(b.get("note"), 2000, "备注")
+                if "tags" in b:
+                    it["tags"] = fav.clean_tags(b.get("tags"))
+                fav.save(A.home, items)
+                return self._send(200, {"ok": True, "item": A.fav_view(it)})
+            if path == "/api/favorites/delete":
+                ids = b.get("ids")
+                if not isinstance(ids, list):
+                    raise fav.FavError("格式错误")
+                items = [i for i in items if i["id"] not in set(map(str, ids))]
+                fav.save(A.home, items)
+                return self._send(200, {"ok": True})
+            if path == "/api/favorites/export":
+                ids = b.get("ids")
+                sel = [i for i in items if not ids or i["id"] in set(map(str, ids))]
+                return self._send(200, fav.export_doc(sel, A.meta().get("fingerprint")))
+            if path in ("/api/favorites/import", "/api/favorites/import_code"):
+                if path.endswith("_code"):
+                    codes = [c for c in re.split(r"\s*\n\s*", str(b.get("code") or "").strip()) if c]
+                    if not codes or len(codes) > 200:
+                        raise fav.FavError("请粘贴分享码（每行一个，最多 200 个）")
+                    new = [fav.parse_code(c) for c in codes]
+                else:
+                    new = fav.parse_export(b.get("data"))
+                for n in new:
+                    A.fill_names(n["setup"])
+                items, added, dup = fav.merge(items, new)
+                fav.save(A.home, items)
+                cur = A.meta().get("fingerprint")
+                warn = []
+                for n in added:
+                    if cur and n.get("fingerprint") and n["fingerprint"] != cur:
+                        warn.append("%d / %d：模组组合或游戏版本指纹不同（%s ≠ 本机 %s），重新生成的地图可能不一样" % (
+                            n["setup"]["map_seed"], n["setup"]["game_seed"], n["fingerprint"], cur))
+                    warn += ["%d / %d：%s" % (n["setup"]["map_seed"], n["setup"]["game_seed"], x)
+                             for x in A.check_setup(n["setup"])]
+                return self._send(200, {"ok": True, "added": len(added), "duplicates": dup, "warnings": warn,
+                                        "ids": [n["id"] for n in added]})
+            if path == "/api/favorites/open":
+                it = by_id.get(b.get("id"))
+                if not it:
+                    raise fav.FavError("收藏不存在")
+                eng = A.get_engine()
+                for src in ("origin", "regen"):
+                    o = it.get(src)
+                    if not o:
+                        continue
+                    try:
+                        eng.render_report(o["run_id"], o["tag"], A.p("python_exe"), A.p("engine_dir"))
+                        if not (it.get("result") or {}).get("metrics"):
+                            try:     # imported from a share code: fill the metrics from the regenerated map
+                                meta, row = A.run_row(o["run_id"], o["tag"])
+                                it["result"] = fav.item_from_run(meta, row, None)["result"]
+                                fav.save(A.home, items)
+                            except (ValueError, fav.FavError, engine_mod.EngineError):
+                                pass
+                        return self._send(200, {"url": "/report/%s/%s/scout_report.html" % (o["run_id"], o["tag"])})
+                    except (engine_mod.EngineError, OSError):
+                        pass
+                    if src == "regen":
+                        try:
+                            st = eng.poll(o["run_id"], 0)["run"]["status"]
+                        except engine_mod.EngineError:
+                            st = None
+                        if st == "running":
+                            return self._send(200, {"regen_run": o["run_id"], "tag": o["tag"]})
+                if b.get("dry"):
+                    return self._send(200, {"need_regen": True})
+                run_id = A.regenerate(it)
+                it["regen"] = {"run_id": run_id, "tag": engine_mod.tag_of(it["setup"]["map_seed"], it["setup"]["game_seed"])}
+                fav.save(A.home, items)
+                return self._send(200, {"regen_run": run_id, "tag": it["regen"]["tag"]})
+    except fav.FavError as e:
+        return self._err(400, str(e))
+    return self._err(404, "not found")
+
+
+Handler._fav_post = _fav_post
+
+
+def free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def make_server(port=0):
+    global APP
+    APP = App()
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.daemon_threads = True
+    return httpd
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description="AutoCiv 刷图器本地网页")
+    ap.add_argument("--port", type=int, default=0, help="0 = 自动选空闲端口")
+    ap.add_argument("--open", action="store_true", help="启动后打开默认浏览器")
+    a = ap.parse_args(argv)
+    httpd = make_server(a.port)
+    url = "http://127.0.0.1:%d/" % httpd.server_address[1]
+    print("AutoCiv 刷图器已启动：%s （关闭此窗口即退出）" % url, flush=True)
+    print("状态保存在：%s" % paths.config_path(), flush=True)
+    if a.open:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

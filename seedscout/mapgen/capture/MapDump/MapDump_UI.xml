@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Invisible InGame context: only runs MapDump_UI.lua (mod list, game version, every setup parameter). -->
+<Context Name="MapDump_UI">
+</Context>

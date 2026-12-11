@@ -1,0 +1,25 @@
+# 分享码与收藏导出 / Share codes
+
+## 分享码
+
+收藏页每条收藏有一行分享码，形如 `SS1:eyJzIjoiUml2ZXJzLmx1YSIs…`：
+
+- `SS1:` 是版本前缀，后面是 base64url 编码的紧凑 JSON：地图脚本、尺寸、文明数、城邦数、领袖、地图种子、游戏种子、
+  模组适配设置、玩法数据库指纹、关键城邦、备注前 200 字。
+- 把分享码粘贴到收藏页即可导入；“打开报告”会在你的电脑上用同样的设置重新生成这张图。
+- **同样的结果需要同样的模组组合和游戏版本**。指纹 = 玩法数据库里地貌、资源、文明、领袖类型列表的哈希；
+  与你当前的数据库不同时，导入会提醒。
+- 分享码里没有个人信息、文件路径或游戏数据。
+
+## 导出 / 导入文件
+
+收藏页勾选后可以导出为一个小 JSON 文件（`"format": "autociv-favorites"`, `"version": 1`）。导入时合并，按“设置 + 种子”去重。
+导入的数据会逐项严格校验（类型、长度、格式、数值范围），只当数据使用。
+
+---
+
+**English summary.** Each favorite has a one-line share code `SS1:<base64url JSON>` with script, size, player
+counts, leader, both seeds, post-mapgen mod settings, a fingerprint of the gameplay database, key city-states and
+the first 200 characters of the note. Pasting it on the favorites page imports it; the map is regenerated
+locally. Identical results need the same mod set and game version (a fingerprint mismatch is reported).
+Favorites can also be exported / imported as a small JSON file (merged, de-duplicated, strictly validated).

@@ -1,0 +1,542 @@
+"""Bulk map roller: many (map seed, game seed) games -> mapgen (lite) -> scout filter -> ranked results.
+
+    python mapgen\\roll.py --script Rivers.lua --size huge --human LEADER_TRAJAN --count 200 --workers 8
+    python mapgen\\roll.py --script Great_Steppe.lua --size huge --human LEADER_TRAJAN --map-seeds 777 \\
+                           --game-seeds random:100 --filter mapgen\\scout\\filter_example.json
+    python mapgen\\roll.py --out mapgen\\out\\roll --rank-only --report-top 5
+
+Per game: setup/resolve_players.resolve (game seed + human leader + counts -> real players; games with an
+ocean-start leader (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are recorded as "skipped" and not generated),
+then one worker subprocess runs session.Session (one Havok state per process, see run_all.py) and the scout
+analysis in-process (scout/analyze.py + scout/filters.py, no files needed), and returns one row. Rows are
+appended to <out>/results.jsonl (resumable: games already there are skipped; --retry-errors re-runs errors).
+Maps that pass the filter keep a small directory <out>/maps/<name>/ (grid.npz, startpos.npz, meta.json,
+map.scoutmap.json); failing maps write nothing unless --keep-all. At the end: ranked table, results.csv,
+throughput; --report-top N writes scout HTML reports for the best N passing maps.
+
+Seeds: both are 32-bit (signed or unsigned accepted, shown signed like Advanced Setup). Seed lists:
+"5,7,9", "100..199", "random:50"; both lists given -> every combination; only game seeds -> map = game+1
+(what the game's own random setup does); only map seeds -> game = map-1; neither -> --count random games;
+--pairs "M:G,M:G" or --pairs @file (one "map game" pair per line) -> exactly these pairs.
+User documentation: docs/usage.md and docs/filters.md of the repository.
+
+Data: the gameplay / configuration DBs, game / Mods / Workshop dirs come from env.py (flags --gameplay-db,
+--config-db, --game-dir, ... > env AUTOCIV_* > the app's config.json > auto-detection). When the DBs are the
+game's live cache they are first copied into <app home>/db_snapshots/<hash>/ (env.snapshot_dbs; --no-snapshot
+to skip), so a game started during the batch cannot change them; the workers get the resolved paths through
+AUTOCIV_* environment variables. <out>/roll_env.json records the DBs, their fingerprint and the LEADER_VALUES
+source; every result row carries the DB fingerprint ("db").
+"""
+import argparse
+import csv
+import inspect
+import json
+import os
+import random
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCOUT = os.path.join(HERE, "scout")
+SETUP = os.path.join(HERE, "setup")
+DEFAULT_OUT = os.path.join(HERE, "out", "roll")
+DEFAULT_FILTER = os.path.join(SCOUT, "filter_example.json")
+SIZES = {"duel": "MAPSIZE_DUEL", "tiny": "MAPSIZE_TINY", "small": "MAPSIZE_SMALL", "standard": "MAPSIZE_STANDARD",
+         "std": "MAPSIZE_STANDARD", "large": "MAPSIZE_LARGE", "huge": "MAPSIZE_HUGE"}
+MASK = 0xFFFFFFFF
+
+
+def s32(v):
+    v = int(v) & MASK
+    return v - (1 << 32) if v >= 1 << 31 else v
+
+
+def parse_seeds(spec, rng):
+    if spec is None:
+        return None
+    out = []
+    for part in str(spec).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if part.startswith("random:"):
+            out += [s32(rng.getrandbits(32)) for _ in range(int(part[7:]))]
+        elif ".." in part:
+            a, b = part.split("..", 1)
+            out += [s32(v) for v in range(int(a, 0), int(b, 0) + 1)]
+        else:
+            out.append(s32(int(part, 0)))
+    return out
+
+
+def script_spec(s):
+    if not s.lower().endswith(".lua"):
+        s += ".lua"
+    return s if ":" in s else "MOD:" + s
+
+
+def size_type(s):
+    return SIZES.get(s.lower(), s.upper() if s.upper().startswith("MAPSIZE_") else s)
+
+
+def game_key(script, size, human, m, g):
+    return f"{script}|{size}|{human or 'RANDOM'}|{int(m) & MASK}|{int(g) & MASK}"
+
+
+def map_name(script, size, m, g):
+    base = script.split(":", 1)[1].rsplit(".", 1)[0]
+    return f"{base}_{size.replace('MAPSIZE_', '').lower()}_m{s32(m)}_g{s32(g)}"
+
+
+# ============================================================================================ worker
+def build_mapdata(s, outdir):
+    """scout MapData straight from a finished Session (same fields as mapsource.load_session_dir reads from
+    plots.json / grid.npz / meta.json of a full save)."""
+    sys.path.insert(0, SCOUT)
+    import mapsource
+    w, gi, st = s.world, s.gi, s.setup
+    nm = gi.name_of
+    n = w.n
+    kw = {"terrain": [nm("Terrains", int(v)) for v in w.terrain],
+          "feature": [nm("Features", int(v)) for v in w.feature],
+          "resource": [nm("Resources", int(v)) for v in w.resource],
+          "continent": [nm("Continents", int(v)) for v in w.continent],
+          "improvement": [nm("Improvements", int(v)) for v in w.improvement],
+          "resource_count": [int(v) for v in w.resource_count]}
+    for k in mapsource.EDGE_KEYS:
+        kw[k] = [bool(v) for v in getattr(w, k)]
+    pl = {str(k): v for k, v in sorted(st.by_id.items())}
+    sp = {int(pid): i for pid, i in st.start_plot.items()}
+    players = []
+    for pid in sorted(set(int(k) for k in pl) | set(sp)):
+        a = pl.get(str(pid)) or {}
+        players.append({"player": pid, "civ": a.get("civ"), "leader": a.get("leader"), "major": bool(a.get("major")),
+                        "plot": int(sp.get(pid, -1))})
+    info = {"map_seed": s.map_seed, "game_seed": s.game_seed, "script": s.script_spec,
+            "map_size_index": s.map_size_index, "ruleset": gi.ruleset, "database": gi.path, "source": outdir,
+            "kind": "session", "map_cfg": s.map_cfg, "map_size": None}
+    assert len(kw["terrain"]) == n
+    return mapsource.MapData(w.W, w.H, wrap_x=w.wrap_x, info=info, players=players, **kw)
+
+
+def work(job):
+    """Runs in a fresh process (python roll.py _worker < job.json). Returns the result row."""
+    t0 = time.time()
+    sys.path.insert(0, HERE)
+    sys.path.insert(0, SCOUT)
+    row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
+    import session
+    import analyze as A
+    import filters
+    kwargs = dict(players=job["players"], city_state_defaults="hid")
+    if "post_mods" in inspect.signature(session.Session.__init__).parameters:
+        kwargs["post_mods"] = job.get("post_mods", "auto")
+    if job.get("mod_list"):
+        kwargs["mod_list"] = job["mod_list"]
+    s = session.Session(job["script"], job["size"], job["map_seed"], job["game_seed"], **kwargs)
+    res = s.run()
+    t1 = time.time()
+    row["mapgen_s"] = round(t1 - t0, 2)
+    row["call_path"] = getattr(s, "call_path", None)
+    # effective post-mapgen scripts: the keys that actually ran (same shape as the app's local engine rows)
+    dec = getattr(getattr(s, "postpass", None), "decisions", None)
+    if isinstance(dec, list):
+        row["postpass"] = [e.get("key") for e in dec if isinstance(e, dict) and e.get("run")]
+    row["post_mods"] = job.get("post_mods", "auto")
+    if res.get("error"):
+        row.update(status="error", error=str(res["error"])[-2000:], stage=res.get("stage"))
+        return row
+    outdir = os.path.join(job["out"], "maps", job["name"])
+    md = build_mapdata(s, outdir)
+    ctx = A.Context(md)
+    spec = job["spec"]
+    a = A.analyze(ctx, job.get("player", 0), job["keys"])
+    ev = filters.evaluate(a, spec)
+    t2 = time.time()
+    m = ev["metrics"]
+    row.update(status="pass" if ev["pass"] else "fail", score=ev["score"], fails=ev["fails"], metrics=m,
+               civ=a["start"]["civ"], civ_zh=a["start"]["civ_zh"], leader=a["start"].get("leader"),
+               leader_zh=a["start"].get("leader_zh"), db=job.get("db"),
+               majors=[p["leader"] for p in job["players"]["majors"]],
+               minors=[p["civ"] for p in job["players"]["minors"]], analyze_s=round(t2 - t1, 2))
+    if ev["pass"] or job.get("keep_all"):
+        import mapsource
+        s.save(outdir, res, lite=True)
+        mapsource.export_json(md, os.path.join(outdir, "map.scoutmap.json"))
+        row["dir"] = outdir
+    row["total_s"] = round(time.time() - t0, 2)
+    row["peak_mb"] = _peak_mb()
+    return row
+
+
+def _peak_mb():
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + \
+                       [(k, ctypes.c_size_t) for k in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                                       "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                                       "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+        c = PMC()
+        c.cb = ctypes.sizeof(c)
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]
+        if not k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+            return None
+        return round(max(c.PeakWorkingSetSize, c.PeakPagefileUsage) / 2 ** 20)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def worker_main():
+    job = json.loads(sys.stdin.read())
+    try:
+        row = work(job)
+    except Exception:  # noqa: BLE001
+        import traceback
+        row = {k: job.get(k) for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
+        row.update(status="error", error="python: " + traceback.format_exc()[-2000:])
+    sys.stdout.write("\nROLLRESULT " + json.dumps(row, ensure_ascii=False, default=str) + "\n")
+
+
+# ============================================================================================ driver
+def load_results(path):
+    rows = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    r = json.loads(line)
+                    rows[r["key"]] = r
+    return rows
+
+
+def ocean_start_leaders(db):
+    c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        return {r[0] for r in c.execute("select LeaderType from Leaders_XP2 where OceanStart = 1")}
+    except sqlite3.Error:
+        return {"LEADER_KUPE"}
+    finally:
+        c.close()
+
+
+def parse_pairs(spec):
+    """'M:G,M:G' or '@file' (lines 'M G' / 'M,G' / 'M:G'; '#' comments) -> [(m, g)] (s32, duplicates dropped)."""
+    if spec.startswith("@"):
+        with open(spec[1:], encoding="utf-8-sig") as f:
+            items = [ln.split("#")[0] for ln in f]
+    else:
+        items = spec.split(",")
+    out, seen = [], set()
+    for it in items:
+        parts = it.replace(":", " ").replace(",", " ").replace("\t", " ").split()
+        if not parts:
+            continue
+        if len(parts) != 2:
+            raise ValueError("bad seed pair %r (want 'map game')" % it)
+        p = (s32(int(parts[0], 0)), s32(int(parts[1], 0)))
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def make_pairs(a, rng):
+    if getattr(a, "pairs", None):
+        return parse_pairs(a.pairs)
+    ms, gs = parse_seeds(a.map_seeds, rng), parse_seeds(a.game_seeds, rng)
+    if ms is not None and gs is not None:
+        return [(m, g) for m in ms for g in gs]
+    if gs is not None:
+        return [(s32(g + 1), g) for g in gs]
+    if ms is not None:
+        return [(m, s32(m - 1)) for m in ms]
+    gs = [s32(rng.getrandbits(32)) for _ in range(a.count)]
+    return [(s32(g + 1), g) for g in gs]
+
+
+def run_job(job, timeout):
+    t0 = time.time()
+    try:
+        env = dict(job.get("_environ") or os.environ, PYTHONIOENCODING="utf-8")
+        job = {k: v for k, v in job.items() if k != "_environ"}
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), "_worker"], input=json.dumps(job),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           cwd=HERE, env=env)
+        out = p.stdout
+        k = out.rfind("ROLLRESULT ")
+        if k >= 0:
+            return json.loads(out[k + len("ROLLRESULT "):].strip().splitlines()[0])
+        err = f"worker rc={p.returncode}: " + (p.stderr or out)[-1500:]
+    except subprocess.TimeoutExpired:
+        err = f"timeout after {timeout} s"
+    row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
+    row.update(status="error", error=err, total_s=round(time.time() - t0, 2), db=job.get("db"))
+    return row
+
+
+def table_rows(rows):
+    """Rows in the shape scout/filters.format_table expects."""
+    out = []
+    for r in rows:
+        if r.get("status") not in ("pass", "fail"):
+            continue
+        out.append({"pass": r["status"] == "pass", "score": r.get("score", -1), "map_seed": r["map_seed"],
+                    "game_seed": r["game_seed"], "script": r["script"], "size": r["size"],
+                    "civ_zh": r.get("civ_zh", ""), "metrics": r["metrics"], "fails": r.get("fails") or [],
+                    "path": r.get("dir") or "(未保存)"})
+    out.sort(key=lambda r: (not r["pass"], -r["score"]))
+    return out
+
+
+def write_csv(rows, path):
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["status", "score", "map_seed", "game_seed", "map_seed_u32", "game_seed_u32", "script", "size",
+                    "human", "civ", "key_cs", "foreign_continent", "sea", "fresh_water", "r3_prod", "r3_food",
+                    "nearest_major", "fails", "majors", "minors", "dir", "seconds", "error"])
+        for r in sorted(rows, key=lambda r: ({"pass": 0, "fail": 1}.get(r.get("status"), 2), -(r.get("score") or 0))):
+            m = r.get("metrics") or {}
+            w.writerow([r.get("status"), r.get("score"), r["map_seed"], r["game_seed"], int(r["map_seed"]) & MASK,
+                        int(r["game_seed"]) & MASK, r["script"], r["size"], r.get("human"), r.get("civ_zh"),
+                        ";".join("%s%s%s" % (z, d, "" if lr else "海") for z, d, lr in m.get("key_cs", [])),
+                        m.get("foreign"), m.get("sea"), m.get("fresh_water"), m.get("r3_prod"), m.get("r3_food"),
+                        m.get("nearest_major"), ";".join(r.get("fails") or []), " ".join(r.get("majors") or []),
+                        " ".join(r.get("minors") or []), r.get("dir"), r.get("total_s"),
+                        r.get("error") or r.get("skip_reason")])
+
+
+def report_top(rows, n, spec, keys, player):
+    sys.path.insert(0, SCOUT)
+    import analyze as A
+    import filters
+    import mapsource
+    import report_html
+    best = [r for r in sorted(rows, key=lambda r: -(r.get("score") or 0))
+            if r.get("status") == "pass" and r.get("dir") and os.path.isfile(os.path.join(r["dir"],
+                                                                                         "map.scoutmap.json"))][:n]
+    for r in best:
+        md = mapsource.load_json(os.path.join(r["dir"], "map.scoutmap.json"))
+        ctx = A.Context(md)
+        a = A.analyze(ctx, player, keys)
+        ev = filters.evaluate(a, spec)
+        p = report_html.write_report(ctx, a, r["dir"], filter_result=ev)
+        print(f"report: map {r['map_seed']} game {r['game_seed']} score {r.get('score')} -> {p}")
+
+
+def _prepare_dbs(env, a):
+    """Snapshot the live cache DBs (unless --no-snapshot or the DBs were given as other files) and point this
+    process (and, through child_environ, the workers) at the copies. -> roll_env.json content."""
+    e = env.current()
+    g, c = e.require("gameplay_db"), e.require("config_db")
+    live = os.path.join(e.get("user_dir"), "Cache") if e.get("user_dir") else None
+    is_live = bool(live) and all(os.path.normcase(os.path.dirname(os.path.abspath(p))) == os.path.normcase(live)
+                                 for p in (g, c))
+    out = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "locations": e.describe()}
+    if is_live and not a.no_snapshot:
+        snap = env.snapshot_dbs(e)
+        env.configure(gameplay_db=snap["gameplay_db"], config_db=snap["config_db"])
+        out.update(snapshot=snap["dir"], sources=snap.get("sources"))
+        print("database snapshot: %s" % snap["dir"], flush=True)
+    e = env.current()
+    out["gameplay_db"], out["config_db"] = env.db_info(e.get("gameplay_db")), env.db_info(e.get("config_db"))
+    out["db"] = (out["gameplay_db"]["sha256"][:8] + out["config_db"]["sha256"][:8])
+    return out
+
+
+def _write_roll_env(out_dir, d):
+    os.makedirs(out_dir, exist_ok=True)
+    p = os.path.join(out_dir, "roll_env.json")
+    hist = []
+    try:
+        with open(p, encoding="utf-8") as f:
+            old = json.load(f)
+        hist = old.get("history", []) + [{k: old.get(k) for k in ("created", "db", "snapshot")}]
+        if old.get("db") and old["db"] != d["db"]:
+            print("WARNING: databases differ from the earlier runs into %s (fingerprint %s, now %s): the mod set "
+                  "changed; results of both are mixed in results.jsonl (column db)" % (out_dir, old["db"], d["db"]),
+                  flush=True)
+    except (OSError, ValueError):
+        pass
+    d["history"] = hist
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=1, ensure_ascii=False, default=str)
+    os.replace(p + ".tmp", p)
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "_worker":
+        return worker_main()
+    for st_ in (sys.stdout, sys.stderr):
+        try:
+            st_.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--script", default="Rivers.lua", help="Rivers.lua / Great_Steppe.lua / MOD:x.lua / XP2:x.lua")
+    ap.add_argument("--size", default="huge", help="huge / standard / small / MAPSIZE_*")
+    ap.add_argument("--human", default=None, help="human leader in slot 0 (e.g. LEADER_TRAJAN); default RANDOM")
+    ap.add_argument("--majors", type=int, default=None, help="major players (default: map size default)")
+    ap.add_argument("--city-states", type=int, default=None,
+                    help="CITY_STATE_COUNT (default: HD_CityStatesDiversity default for the size, Huge 24)")
+    ap.add_argument("--exclude-city-states", default="")
+    ap.add_argument("--map-seeds", default=None, help='"1,2,3" / "100..199" / "random:50"')
+    ap.add_argument("--game-seeds", default=None, help="same syntax")
+    ap.add_argument("--pairs", default=None, help='explicit (map, game) pairs: "M:G,M:G" or @file ("M G" per line)')
+    ap.add_argument("--count", type=int, default=10, help="random games when no seed list is given")
+    ap.add_argument("--rng-seed", type=int, default=None, help="seed for random:N lists (default: time)")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    ap.add_argument("--filter", default=DEFAULT_FILTER, help="scout filter spec (JSON); 'none' = keep all as pass")
+    ap.add_argument("--player", type=int, default=None, help="player analysed (default: filter 'player' or 0)")
+    ap.add_argument("--key", default=None,
+                    help="key city-states, comma list; \"\" = none (default: filter / scout default)")
+    ap.add_argument("--out", default=DEFAULT_OUT)
+    ap.add_argument("--keep-all", action="store_true", help="also keep map dirs of games that fail the filter")
+    ap.add_argument("--retry-errors", action="store_true")
+    ap.add_argument("--timeout", type=int, default=900, help="seconds per game")
+    ap.add_argument("--post-mods", default="auto", help="passed to session.py --post-mods when supported")
+    ap.add_argument("--mod-list", default=None,
+                    help="enabled mods for --post-mods auto (session.py --mod-list: JSON list of mod ids, "
+                         "capture dir, Modding.log, comma list); default: mods on disk")
+    ap.add_argument("--leader-values", default=None,
+                    help="LEADER_VALUES source (default: setup/leader_values.auto: latest game log, else derived)")
+    ap.add_argument("--no-snapshot", action="store_true",
+                    help="use the live cache DBs directly instead of a snapshot copy in the app home")
+    ap.add_argument("--top", type=int, default=20, help="rows in the final table")
+    ap.add_argument("--report-top", type=int, default=0, help="HTML reports for the best N passing maps")
+    ap.add_argument("--rank-only", action="store_true", help="no rolling: rank / report what is in --out")
+    sys.path.insert(0, HERE)
+    import env
+    env.add_cli_args(ap)
+    a = ap.parse_args()
+    env.apply_cli_args(a)
+
+    sys.path.insert(0, SCOUT)
+    sys.path.insert(0, SETUP)
+    import filters
+    import resolve_players as RP
+    import config_sources
+    sys.path.insert(0, HERE)
+    import players as PL
+
+    spec = filters.load_spec(None if a.filter in (None, "", "none") else a.filter)
+    player = a.player if a.player is not None else spec.get("player", 0)
+    if a.key is not None:
+        keys = [k.strip() for k in a.key.split(",") if k.strip()]
+    else:
+        keys = spec.get("key_city_states") or json.load(open(os.path.join(SCOUT, "key_city_states.json"),
+                                                             encoding="utf-8"))["key_city_states"]
+    os.makedirs(a.out, exist_ok=True)
+    res_path = os.path.join(a.out, "results.jsonl")
+    done = load_results(res_path)
+    t_start = time.time()
+    n_new = {"pass": 0, "fail": 0, "skipped": 0, "error": 0}
+    gen_seconds = []
+
+    if not a.rank_only:
+        script, size = script_spec(a.script), size_type(a.size)
+        human = a.human if a.human and a.human.upper() != "RANDOM" else None
+        db_env = _prepare_dbs(env, a)
+        import leader_values
+        data = RP.Data(RP.default_gameplay_db())
+        lv, lv_info = leader_values.auto(RP.default_gameplay_db(), a.leader_values)
+        db_env["leader_values"] = {k: v for k, v in lv_info.items() if k != "tried"}
+        _write_roll_env(a.out, db_env)
+        if human and human not in data.civs_of_leader:
+            ap.error(f"unknown leader {human}")
+        dmaj, dcs = RP._map_defaults(size, RP.default_config_db())
+        nmaj = a.majors or dmaj
+        ncs = a.city_states
+        if ncs is None:
+            ncs = PL._hid_default_city_states(size)
+            ncs = dcs if ncs is None else ncs
+        excl = [x for x in a.exclude_city_states.split(",") if x]
+        ocean = ocean_start_leaders(RP.default_gameplay_db())
+        mod_list = os.path.abspath(a.mod_list) if a.mod_list and os.path.exists(a.mod_list) else a.mod_list
+        environ = env.current().child_environ()
+        rng = random.Random(a.rng_seed)
+        pairs = make_pairs(a, rng)
+        jobs, skipped = [], []
+        seen = set()
+        for m, g in pairs:
+            key = game_key(script, size, human, m, g)
+            if key in seen:
+                continue
+            seen.add(key)
+            old = done.get(key)
+            if old is not None and not (a.retry_errors and old.get("status") == "error"):
+                continue
+            majors = [{"leader": None} for _ in range(nmaj)]
+            majors[0] = {"leader": human, "human": True}
+            r = RP.resolve(g, majors, ncs, data, lv, excluded=excl)
+            pl = {"majors": r["majors"], "minors": r["minors"], "ids": r["ids"], "barbarians": r["barbarians"]}
+            base = {"key": key, "script": script, "size": size, "human": human, "map_seed": s32(m),
+                    "game_seed": s32(g), "name": map_name(script, size, m, g)}
+            kupe = [p["leader"] for p in r["majors"] if p["leader"] in ocean]
+            if kupe:
+                skipped.append(dict(base, status="skipped", skip_reason="ocean-start leader " + ",".join(kupe),
+                                    majors=[p["leader"] for p in r["majors"]], db=db_env["db"]))
+                continue
+            jobs.append(dict(base, players=pl, spec=spec, keys=keys, player=player, out=os.path.abspath(a.out),
+                             keep_all=a.keep_all, post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"],
+                             _environ=environ))
+        lock = threading.Lock()
+        fout = open(res_path, "a", encoding="utf-8")
+
+        def record(row):
+            with lock:
+                fout.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+                fout.flush()
+                done[row["key"]] = row
+                n_new[row["status"]] = n_new.get(row["status"], 0) + 1
+                if row["status"] in ("pass", "fail"):
+                    gen_seconds.append(row.get("total_s") or 0)
+                k = sum(n_new.values())
+                msg = {"pass": "PASS", "fail": "----", "skipped": "SKIP", "error": "ERR "}[row["status"]]
+                extra = (row.get("skip_reason") or (row.get("error") or "")[:120] if row["status"] in
+                         ("skipped", "error") else f"score {row.get('score')} {';'.join(row.get('fails') or [])}")
+                el = time.time() - t_start
+                print(f"[{k}/{len(jobs) + len(skipped)}] {msg} map {row['map_seed']} game {row['game_seed']} "
+                      f"{extra}  ({row.get('total_s', 0)} s; {60 * (n_new['pass'] + n_new['fail']) / el:.1f} maps/min)",
+                      flush=True)
+
+        print(f"{len(pairs)} games requested, {len(pairs) - len(jobs) - len(skipped)} already in {res_path}, "
+              f"{len(skipped)} skipped (ocean start), {len(jobs)} to generate on {a.workers} workers; "
+              f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}", flush=True)
+        for r in skipped:
+            record(r)
+        with ThreadPoolExecutor(a.workers) as ex:
+            futs = [ex.submit(run_job, j, a.timeout) for j in jobs]
+            for f in as_completed(futs):
+                record(f.result())
+        fout.close()
+
+    rows = list(load_results(res_path).values())
+    tr = table_rows(rows)
+    sys.stdout.write(filters.format_table(tr[:a.top] if a.top else tr, spec, show_all=True))
+    write_csv(rows, os.path.join(a.out, "results.csv"))
+    st = {}
+    for r in rows:
+        st[r.get("status")] = st.get(r.get("status"), 0) + 1
+    print(f"results: {res_path} ({len(rows)} games: {st}); csv: {os.path.join(a.out, 'results.csv')}")
+    if not a.rank_only:
+        el = time.time() - t_start
+        ng = n_new["pass"] + n_new["fail"]
+        print(f"this run: {ng} maps generated+analysed ({n_new}) in {el:.0f} s on {a.workers} workers = "
+              f"{60 * ng / el if el else 0:.2f} maps/min" +
+              (f"; mean per map {sum(gen_seconds) / len(gen_seconds):.1f} s" if gen_seconds else ""))
+    if a.report_top:
+        report_top(rows, a.report_top, spec, keys, player)
+
+
+if __name__ == "__main__":
+    main()

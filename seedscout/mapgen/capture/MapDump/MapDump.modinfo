@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MapDump (AutoCiv): on the start turn of a NEW game, prints the generated map and the game setup to Lua.log
+     (lines "MAPDUMP|..."), once, without any interaction.  Read-only: no database changes, no game-state writes,
+     no random-number draws.  Structure follows RngPeek: one gameplay script + one InGame UI context, the shared
+     Lua file imported so the UI can include() it.  Safe to enable next to Harmony in Diversity. -->
+<Mod id="f7084454-10c6-4f1f-9fd6-9acd5b33cec4" version="1">
+  <Properties>
+    <Name>MapDump (AutoCiv map capture)</Name>
+    <Description>Writes the generated map and game setup of each new game to Lua.log on the first turn, for offline comparison with the AutoCiv map generator. Changes nothing in the game.</Description>
+    <Teaser>Map and setup dump to Lua.log at game start.</Teaser>
+    <Authors>bingyang1132</Authors>
+    <AffectsSavedGames>0</AffectsSavedGames>
+    <SupportsMultiplayer>0</SupportsMultiplayer>
+    <CompatibleVersions>1.2,2.0</CompatibleVersions>
+  </Properties>
+  <ActionCriteria>
+    <Criteria id="MapDump_Expansion2">
+      <RuleSetInUse>RULESET_EXPANSION_2</RuleSetInUse>
+    </Criteria>
+  </ActionCriteria>
+  <InGameActions>
+    <ImportFiles id="MapDump_Imports" criteria="MapDump_Expansion2">
+      <Properties><LoadOrder>300000</LoadOrder></Properties>
+      <File>MapDump.lua</File>
+      <File>MapDump_UI.lua</File>
+    </ImportFiles>
+    <AddGameplayScripts id="MapDump_Gameplay" criteria="MapDump_Expansion2">
+      <Properties><LoadOrder>300000</LoadOrder></Properties>
+      <File>MapDump.lua</File>
+    </AddGameplayScripts>
+    <AddUserInterfaces id="MapDump_UI" criteria="MapDump_Expansion2">
+      <Properties>
+        <Context>InGame</Context>
+        <LoadOrder>300000</LoadOrder>
+      </Properties>
+      <File>MapDump_UI.xml</File>
+    </AddUserInterfaces>
+  </InGameActions>
+  <Files>
+    <File>MapDump.lua</File>
+    <File>MapDump_UI.lua</File>
+    <File>MapDump_UI.xml</File>
+  </Files>
+</Mod>

@@ -1,0 +1,367 @@
+"""Environment detection (read-only). Every function takes explicit roots so tests can use fake trees.
+
+detect_all(overrides) -> {"fields": {name: field}, "info": {...}, "warnings": [...]}
+  field = {"value": path, "source": "auto"|"manual"|"none", "ok": bool, "checks": [{"label", "ok"}], "note"}
+"""
+import glob
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+
+CIV6_APPID = "289070"
+CIV6_DIRNAME = "Sid Meier's Civilization VI"
+HID_FOLDER = "Civ6HarmonyInDiversity"
+HID_GUID = "521b8777-0977-4859-a5ee-3e411a732e5c"
+EXE_REL = [r"Base\Binaries\Win64Steam\CivilizationVI.exe", r"Base\Binaries\Win64EOS\CivilizationVI.exe"]
+
+
+# ------------------------------------------------------------------ shared with the engine
+# Steam / Epic / Documents / version detection lives in mapgen/env.py (one implementation for the engine and the
+# app); re-exported here under the old names.
+_ENGINE_PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ENGINE_PKG not in sys.path:
+    sys.path.append(_ENGINE_PKG)
+import env as engine_env  # noqa: E402
+
+_reg_value = engine_env._reg_value
+documents_dir = engine_env.documents_dir
+file_version = engine_env.file_version
+parse_vdf_kv = engine_env.parse_vdf_kv
+_unescape = engine_env._unescape
+steam_roots = engine_env.steam_roots
+steam_libraries = engine_env.steam_libraries
+find_steam_civ6 = engine_env.find_steam_civ6
+find_epic_civ6 = engine_env.find_epic_civ6
+
+
+# ------------------------------------------------------------------ checks per field
+def _check(label, ok, optional=False, label_bad=None):
+    """One check line. level: "ok" (✔ green), "error" (✘ red, a real problem) or "info" (○ blue: an optional or
+    informational item that is absent / off; never a problem by itself). label_bad = wording when not ok."""
+    ok = bool(ok)
+    return {"label": label if ok or not label_bad else label_bad, "ok": ok,
+            "level": "ok" if ok else ("info" if optional else "error")}
+
+
+def check_game_dir(p):
+    c = [_check("目录存在", p and os.path.isdir(p))]
+    if c[0]["ok"]:
+        c.append(_check("Base\\Assets\\Maps", os.path.isdir(os.path.join(p, "Base", "Assets", "Maps"))))
+        c.append(_check("DLC\\Expansion2（风云变幻）", os.path.isdir(os.path.join(p, "DLC", "Expansion2"))))
+        c.append(_check("CivilizationVI.exe", any(os.path.isfile(os.path.join(p, e)) for e in EXE_REL), True,
+                        "未找到 CivilizationVI.exe（只影响显示游戏版本）"))
+    return c
+
+
+def check_mods_dir(p):
+    c = [_check("目录存在", p and os.path.isdir(p))]
+    if c[0]["ok"]:
+        c.append(_check("和而不同 " + HID_FOLDER, os.path.isfile(os.path.join(p, HID_FOLDER, "DL.modinfo")), False,
+                        "没有找到和而不同（%s\\DL.modinfo）" % HID_FOLDER))
+        c.append(_check("HID 地图脚本 Maps\\Rivers.lua", os.path.isfile(os.path.join(p, HID_FOLDER, "Maps", "Rivers.lua"))))
+    return c
+
+
+def check_workshop_dir(p):
+    # optional: only needed for map-changing Workshop mods (Sukritact's Oceans ...)
+    c = [_check("目录存在", p and os.path.isdir(p), True, "目录不存在（可选：只有用到工坊里改地图的模组时才需要）")]
+    if c[0]["ok"]:
+        c.append(_check("含工坊条目", any(n.isdigit() for n in os.listdir(p)), True, "没有工坊条目（可选）"))
+    return c
+
+
+def check_user_dir(p):
+    c = [_check("目录存在", p and os.path.isdir(p))]
+    if c[0]["ok"]:
+        c.append(_check("Mods.sqlite", os.path.isfile(os.path.join(p, "Mods.sqlite")), True,
+                        "没有 Mods.sqlite（无法判断启用了哪些模组，“自动”模组设置按全部关闭处理）"))
+        c.append(_check("Cache 目录", os.path.isdir(os.path.join(p, "Cache"))))
+    return c
+
+
+def _sqlite_tables(p):
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+        try:
+            return {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return set()
+
+
+def check_gameplay_db(p):
+    c = [_check("文件存在", p and os.path.isfile(p))]
+    if c[0]["ok"]:
+        t = _sqlite_tables(p)
+        c.append(_check("Civilizations / Leaders 表", {"Civilizations", "Leaders", "Terrains"} <= t))
+        c.append(_check("含和而不同（HD_ 表）", any(x.startswith("HD_") for x in t), True,
+                        "不含和而不同数据（HD_ 表）：最近一局没有启用和而不同，和而不同专属的统计会隐藏"))
+    return c
+
+
+def check_config_db(p):
+    c = [_check("文件存在", p and os.path.isfile(p))]
+    if c[0]["ok"]:
+        c.append(_check("MapSizes 表", "MapSizes" in _sqlite_tables(p)))
+    return c
+
+
+def check_engine_dir(p):
+    c = [_check("目录存在", p and os.path.isdir(p))]
+    if c[0]["ok"]:
+        for f in ("session.py", os.path.join("setup", "resolve_players.py"), os.path.join("scout", "analyze.py")):
+            c.append(_check(f, os.path.isfile(os.path.join(p, f))))
+    return c
+
+
+def check_python(p):
+    return [_check("文件存在", p and os.path.isfile(p))]
+
+
+def check_dir_writable(p):
+    return [_check("目录存在或可创建", bool(p) and (os.path.isdir(p) or os.path.isdir(os.path.dirname(p))))]
+
+
+def check_captures_dir(p):
+    # optional: only the 一键验证 page uses it
+    c = [_check("目录存在", p and os.path.isdir(p), True, "目录不存在（可选：只用于一键验证）")]
+    if c[0]["ok"]:
+        c.append(_check("含采集（capture.json）", bool(glob.glob(os.path.join(p, "*", "capture.json"))), True,
+                        "还没有采集（可选：只用于一键验证）"))
+    return c
+
+
+CHECKS = {"game_dir": check_game_dir, "mods_dir": check_mods_dir, "workshop_dir": check_workshop_dir,
+          "user_dir": check_user_dir, "gameplay_db": check_gameplay_db, "config_db": check_config_db,
+          "engine_dir": check_engine_dir, "python_exe": check_python, "runs_dir": check_dir_writable,
+          "captures_dir": check_captures_dir}
+
+# fields the roller works without (their absence is shown as "info", not as an error)
+OPTIONAL_FIELDS = ("workshop_dir", "captures_dir")
+
+FIELD_LABELS = {"game_dir": "文明6 安装目录", "mods_dir": "本地 Mods 目录", "workshop_dir": "Steam 创意工坊目录（289070）",
+                "user_dir": "游戏用户数据目录（Mods.sqlite、Cache）", "gameplay_db": "玩法数据库 DebugGameplay.sqlite",
+                "config_db": "配置数据库 DebugConfiguration.sqlite", "engine_dir": "刷图引擎目录（mapgen）",
+                "python_exe": "引擎用的 Python", "runs_dir": "刷图结果保存目录", "captures_dir": "实机采集目录（一键验证）"}
+
+
+# ------------------------------------------------------------------ mods
+def enabled_mods(mods_sqlite):
+    """Enabled mods per the game's mod manager (Mods.sqlite, read-only): the selected ModGroup's items that are
+    not Disabled. -> {"group": name, "mods": [{"id", "name", "path"}]} or None."""
+    if not mods_sqlite or not os.path.isfile(mods_sqlite):
+        return None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % mods_sqlite, uri=True)
+        try:
+            g = con.execute("select ModGroupRowId, Name from ModGroups where Selected=1 order by SortIndex limit 1").fetchone()
+            if not g:
+                return None
+            rows = con.execute(
+                "select m.ModId, (select Value from ModProperties p where p.ModRowId=m.ModRowId and p.Name='Name'), s.Path "
+                "from ModGroupItems i join Mods m on m.ModRowId=i.ModRowId "
+                "left join ScannedFiles s on s.ScannedFileRowId=m.ScannedFileRowId "
+                "where i.ModGroupRowId=? and coalesce(i.Disabled,0)=0", (g[0],)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return {"group": g[1], "mods": [{"id": r[0].strip("{}").lower(), "name": _clean_name(r[1]), "path": r[2]} for r in rows]}
+
+
+def _clean_name(s):
+    return re.sub(r"\[[A-Z_]+\]", "", s or "").strip()
+
+
+def load_postpass_registry(engine_dir):
+    """mapgen/postpass.py's registry (POSTPASS_MODS = modelled, KNOWN_UNSUPPORTED = map-affecting, not modelled),
+    read defensively at call time: the file is loaded as a private module object (not put in sys.modules, so a
+    later edit is picked up next time); on any failure (syntax error mid-edit, missing numpy ...) the literal
+    entries are extracted by regex instead. -> {"supported": [...], "unsupported": [...], "error": str|None}"""
+    out = {"supported": [], "unsupported": [], "error": None}
+    p = os.path.join(engine_dir or "", "postpass.py")
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_autociv_postpass_probe", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        keep = ("key", "name", "guid", "workshop_id", "note")
+        out["supported"] = [{k: str(e[k]) for k in keep if e.get(k) is not None} for e in getattr(mod, "POSTPASS_MODS", [])]
+        out["unsupported"] = [{k: str(e[k]) for k in keep if e.get(k) is not None}
+                              for e in getattr(mod, "KNOWN_UNSUPPORTED", [])]
+        if out["supported"] or out["unsupported"]:
+            return out
+    except Exception:  # noqa: BLE001  fall back to text parsing
+        pass
+    try:
+        with open(p, encoding="utf-8") as f:
+            src = f.read()
+    except OSError as e:
+        out["error"] = "postpass.py 不可读: %s" % e
+        return out
+    for name, dest in (("POSTPASS_MODS", "supported"), ("KNOWN_UNSUPPORTED", "unsupported")):
+        m = re.search(r"^%s\s*=\s*\[(.*?)^\]" % name, src, re.S | re.M)
+        if not m:
+            continue
+        for block in re.split(r"^\s{4}\{", m.group(1), flags=re.M)[1:]:
+            e = {}
+            for k in ("key", "name", "guid", "workshop_id", "note"):
+                mm = re.search(r'"%s"\s*:\s*"([^"]*)"' % k, block)
+                if mm:
+                    e[k] = mm.group(1)
+            mm = re.search(r'"note"\s*:\s*\((.*?)\)\s*,\s*$', block, re.S | re.M)
+            if mm:
+                e["note"] = "".join(re.findall(r'"([^"]*)"', mm.group(1)))
+            if e.get("key"):
+                out[dest].append(e)
+    if not out["supported"] and not out["unsupported"]:
+        out["error"] = "postpass.py 中没有找到登记表"
+    return out
+
+
+def map_mod_status(registry, workshop_dir, mods_dir, enabled):
+    """Per registry entry: present on disk (workshop/<id> or a Mods folder holding its GUID) and enabled."""
+    en_ids = {m["id"] for m in (enabled or {}).get("mods", [])}
+    res = []
+    for kind in ("supported", "unsupported"):
+        for e in registry.get(kind, []):
+            present = None
+            if workshop_dir and e.get("workshop_id") and os.path.isdir(os.path.join(workshop_dir, e["workshop_id"])):
+                present = os.path.join(workshop_dir, e["workshop_id"])
+            res.append({"key": e["key"], "name": e.get("name") or e["key"], "workshop_id": e.get("workshop_id"),
+                        "guid": e.get("guid"), "supported": kind == "supported", "note": e.get("note"),
+                        "present": bool(present), "path": present,
+                        "enabled": None if enabled is None else (e.get("guid", "").lower() in en_ids)})
+    return res
+
+
+def hid_related(mods_dir, enabled):
+    """HID main mod + HD_* companion folders in the Mods dir, with enabled state when known."""
+    out = []
+    if not mods_dir or not os.path.isdir(mods_dir):
+        return out
+    en_paths = {os.path.normcase(os.path.dirname(os.path.normpath(m["path"] or ""))) for m in (enabled or {}).get("mods", [])}
+    for n in sorted(os.listdir(mods_dir)):
+        d = os.path.join(mods_dir, n)
+        if not os.path.isdir(d) or not (n == HID_FOLDER or n.startswith("HD_")):
+            continue
+        mi = glob.glob(os.path.join(d, "*.modinfo"))
+        ver = None
+        if mi:
+            try:
+                with open(mi[0], encoding="utf-8-sig", errors="replace") as f:
+                    m = re.search(r'<Mod[^>]*\sversion="([^"]+)"', f.read())
+                    ver = m.group(1) if m else None
+            except OSError:
+                pass
+        out.append({"folder": n, "modinfo": bool(mi), "version": ver, "main": n == HID_FOLDER,
+                    "enabled": None if enabled is None else os.path.normcase(os.path.normpath(d)) in en_paths})
+    return out
+
+
+# ------------------------------------------------------------------ main entry
+def auto_paths(engine_dir_default, steam_root_list=None, epic_manifest_dir=None, local_appdata=None, documents=None):
+    """Auto-detected values for every field (may be '' when not found) + info about how they were found
+    (game / Mods / Workshop / user dir / cache DBs: mapgen/env.autodetect, the engine's own detection)."""
+    vals, info = engine_env.autodetect(steam_root_list=steam_root_list, epic_manifest_dir=epic_manifest_dir,
+                                       local_appdata=local_appdata, documents=documents)
+    eng = engine_dir_default
+    cap = os.path.join(eng, "capture", "captures")
+    vals.update({"engine_dir": eng, "python_exe": sys.executable, "runs_dir": "", "captures_dir": cap})
+    return vals, info
+
+
+def resolve(cfg_paths, auto, home):
+    """Effective value per field: manual override if set, else auto. runs_dir defaults to <home>/runs."""
+    eff = {}
+    for k in CHECKS:
+        man = (cfg_paths or {}).get(k) or ""
+        if man:
+            eff[k] = (man, "manual")
+        elif k == "runs_dir":
+            eff[k] = (os.path.join(home, "runs"), "auto")
+        elif k == "captures_dir" and not (auto.get(k) and os.path.isdir(auto[k])):
+            # engine/capture/captures exists only in a development tree; a packaged install keeps captures
+            # in the app home (the program folder is never written)
+            eff[k] = (os.path.join(home, "captures"), "auto")
+        elif auto.get(k):
+            eff[k] = (auto[k], "auto")
+        else:
+            eff[k] = ("", "none")
+    return eff
+
+
+def _mtime(p):
+    try:
+        return os.path.getmtime(p)
+    except OSError:
+        return None
+
+
+def _fmt(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else None
+
+
+def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
+    auto, info = auto_paths(engine_dir_default, **auto_kw)
+    eff = resolve(cfg_paths, auto, home)
+    fields = {}
+    for k, (v, src) in eff.items():
+        checks = CHECKS[k](v) if v else [_check("未设置", False, k in OPTIONAL_FIELDS,
+                                                 "未设置（可选）" if k in OPTIONAL_FIELDS else None)]
+        fields[k] = {"label": FIELD_LABELS[k], "value": v, "auto": auto.get(k, ""), "source": src,
+                     "checks": checks, "ok": all(c["ok"] for c in checks[:1]) and bool(v),
+                     "optional": k in OPTIONAL_FIELDS,
+                     "complete": all(c["ok"] for c in checks if c["level"] != "info")}
+    warnings = []
+    gd = eff["game_dir"][0]
+    exe = next((os.path.join(gd, e) for e in EXE_REL if gd and os.path.isfile(os.path.join(gd, e))), None)
+    info["game_version"] = file_version(exe) if exe else None
+    user = eff["user_dir"][0]
+    mods_sqlite = os.path.join(user, "Mods.sqlite") if user else None
+    t_mods = _mtime(mods_sqlite) if mods_sqlite else None
+    dbs = {}
+    for k in ("gameplay_db", "config_db"):
+        t = _mtime(eff[k][0]) if eff[k][0] else None
+        dbs[k] = {"path": eff[k][0], "mtime": _fmt(t), "age_hours": round((time.time() - t) / 3600, 1) if t else None}
+        if t and t_mods and t < t_mods - 60:
+            warnings.append("%s（%s）早于 Mods.sqlite（%s）：上次开局之后改过模组设置，数据库可能不是当前模组组合。"
+                            "请进游戏开一局（到第一回合即可）再回来刷新。" % (FIELD_LABELS[k], _fmt(t), _fmt(t_mods)))
+    info["databases"] = dbs
+    info["mods_sqlite_mtime"] = _fmt(t_mods)
+    en = enabled_mods(mods_sqlite)
+    info["enabled_group"] = en["group"] if en else None
+    info["enabled_mod_count"] = len(en["mods"]) if en else None
+    info["enabled_mod_ids"] = [m["id"] for m in en["mods"]] if en else None
+    info["hid"] = hid_related(eff["mods_dir"][0], en)
+    if not any(h["folder"] == HID_FOLDER for h in info["hid"]):
+        warnings.append("没有找到和而不同（%s）。刷图引擎依赖它的地图脚本。" % HID_FOLDER)
+    elif en is not None and not any(h["folder"] == HID_FOLDER and h["enabled"] for h in info["hid"]):
+        warnings.append("和而不同在当前模组组（%s）里没有启用。" % en["group"])
+    reg = load_postpass_registry(eff["engine_dir"][0])
+    info["registry_error"] = reg["error"]
+    info["map_mods"] = map_mod_status(reg, eff["workshop_dir"][0], eff["mods_dir"][0], en)
+    info["engine_builtin"] = engine_builtin_paths(eff["engine_dir"][0])
+    for k in ("game_dir", "mods_dir", "gameplay_db"):
+        if not fields[k]["ok"]:
+            warnings.append("%s 未找到，请手动填写。" % FIELD_LABELS[k])
+    return {"fields": fields, "info": info, "warnings": warnings}
+
+
+def engine_builtin_paths(engine_dir):
+    """What the engine itself resolves (mapgen/env.py: env AUTOCIV_* > config.json > auto-detection) for each
+    location, so the UI can show whether engine and app agree. The engine has no hard-coded machine paths."""
+    out = []
+    try:
+        e = engine_env.Env()
+        for k in engine_env.FIELDS:
+            v = e.get(k)
+            out.append({"file": "env.py", "name": k, "value": v, "source": e.source(k),
+                        "exists": bool(v) and os.path.exists(v)})
+    except Exception as ex:  # noqa: BLE001
+        out.append({"file": "env.py", "name": "error", "value": str(ex), "exists": False})
+    return out

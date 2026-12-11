@@ -1,0 +1,70 @@
+# 使用说明 / Usage
+
+## 1. 第一次启动
+
+1. 解压 ZIP，双击 `SeedScout.exe`。控制台窗口里会显示本机地址（`http://127.0.0.1:<端口>/`），浏览器自动打开。
+   只监听本机 127.0.0.1，不联网。可以加参数，例如 `SeedScout.exe --port 8765`。
+2. 第一次打开时会从你电脑上的游戏和模组文本里生成中文名表（几秒钟，保存在 `%APPDATA%\AutoCivRoller\cache\`）。
+   改了模组后，删除该文件即可重新生成。
+
+## 2. 环境检测
+
+每一项有三种状态：✔ 正常；✘ 需要处理；○ 可选项不存在或仅提示。
+
+| 项 | 说明 |
+|---|---|
+| 文明6 安装目录 | 自动从 Steam 注册表 / libraryfolders.vdf 查找；必须是 Steam 1.0.12.74 + 风云变幻 |
+| 本地 Mods 目录 | “文档\My Games\Sid Meier's Civilization VI\Mods”（跟随“文档”的真实位置） |
+| 创意工坊目录 | `steamapps\workshop\content\289070`（可选，只用于读取工坊模组） |
+| 游戏缓存数据库 | `DebugGameplay.sqlite` / `DebugConfiguration.sqlite`：**是最后一次开局时的模组组合**。显示的时间比模组列表旧时会提醒“先进游戏开一局” |
+| 刷图结果目录、实机采集目录 | 默认在 `%APPDATA%\AutoCivRoller\` 下 |
+
+每一项都可以手动填写覆盖。刷图开始时会把两个缓存数据库复制一份快照，刷图过程中再开游戏不会影响正在进行的批次。
+
+## 3. 刷图要求
+
+- **地图脚本**：千河（Rivers）、大草原（Great_Steppe）排在最前，也可以选其它脚本。
+- **尺寸**：文明数和城邦数按尺寸给默认值（与游戏设置界面一致），可以改。
+- **我的领袖**：可搜索；留空 = 随机。刷图时其余 AI 和城邦按游戏种子算出真实的随机结果。
+- **种子**：随机 N 对 / 固定地图种子 + N 个游戏种子（地形相同，AI、城邦、出生点不同）/ 指定列表。
+- **并行数**：巨大地图每个进程峰值约 1 GB 内存。
+- **筛选条件和评分权重**：见 [filters.md](filters.md)。可以存为命名预设。
+- **模组设置**：会在地图生成之后改地图的模组（Sukritact's Oceans、BD - Wetlands）：自动（按游戏里当前启用的模组）/
+  全部关闭 / 逐个指定。
+
+## 4. 运行与结果
+
+开始、停止、继续；显示完成数、张/分钟、预计剩余时间。结果表可以按列排序，种子旁的“复制”按钮复制“地图种子 游戏种子”。
+点一行打开这张图的详细报告（出生点 9 环逐格表、全部文明和城邦、全图）。历史批次可以在下拉框里重新打开。
+
+**拿去开局**：高级设置里填“地图种子”和“游戏种子”；领袖、文明数、城邦数、排除的城邦、模组组合都要和刷图时一致，
+其它设置用默认值（难度和速度不影响地图）。
+
+## 5. 收藏
+
+结果行或报告里点 ☆ 收藏。收藏页有备注和标签；原批次删除后，“打开报告”会按保存的设置重新生成这张图。
+分享码和导出导入见 [share-codes.md](share-codes.md)。
+
+## 6. 命令行（开发者）
+
+```powershell
+python seedscout\mapgen\roll.py --script Rivers.lua --size huge --human LEADER_TRAJAN --count 200 --workers 8
+python seedscout\mapgen\roll.py --script Great_Steppe.lua --size huge --human LEADER_TRAJAN --map-seeds 777 --game-seeds random:100
+python seedscout\mapgen\scout\scout.py report <输出目录>
+```
+
+`roll.py --help` 列出全部参数。结果写在 `--out` 目录的 `results.jsonl` / `results.csv`，可以随时中断，再次运行同样的命令会跳过已经算过的局。
+
+## 7. 数据保存位置与卸载
+
+`%APPDATA%\AutoCivRoller\`（可用环境变量 `AUTOCIV_ROLLER_HOME` 改到别处）：`config.json`（设置）、`runs\`（刷图结果）、
+`favorites.json`、`validations\`、`captures\`、`db_snapshots\`、`cache\`。卸载 = 删除程序文件夹和这个目录。
+
+---
+
+**English summary.** Start `SeedScout.exe`; the app listens on 127.0.0.1 only. The environment page detects the
+game, Mods, Workshop folders and the game's cache databases (they reflect the mod set of the last game you
+started). Set map script, size, your leader (empty = random), seed mode, workers, filters and the post-mapgen
+mod adaptations, then run. Results can be sorted, copied (map seed + game seed) and opened as a detailed
+report. To play a result, enter both seeds in Advanced Setup with the same leader, player counts, excluded
+city-states and mod set. State lives in `%APPDATA%\AutoCivRoller\`.

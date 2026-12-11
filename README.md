@@ -1,0 +1,114 @@
+# Civ6 Seed Scout / 刷图器
+
+[中文](#中文) | [English](#english)
+
+## 中文
+
+**刷图器**在你自己的电脑上离线复现《文明6》的开局地图生成（地图脚本 + 随机文明和城邦），按你设定的条件
+批量筛选种子，在浏览器里显示结果。输出是“地图种子 + 游戏种子”，在游戏的高级设置里填入即可开出同一张图。
+
+它不包含任何游戏文件：运行时直接读取你电脑上已安装的游戏、模组和游戏缓存数据库。
+
+### 能做什么
+
+- 批量刷图：选地图脚本（千河 Rivers、大草原 Great_Steppe 等）、尺寸、你的领袖、种子范围、并行数。
+- 筛选和打分：出生点附近的关键城邦、异大陆、海洋、淡水、河流、自然奇观、战略资源、山脉格、
+  和而不同（Harmony in Diversity）的行业资源等，见 [docs/filters.md](docs/filters.md)。
+- 每张图的详细报告：出生点 9 环逐格（地形、地貌、河流、资源）、全部文明和城邦、全图缩略图。
+- 收藏与分享码：收藏的图可以导出或用一行 `SS1:…` 分享码发给别人，见 [docs/share-codes.md](docs/share-codes.md)。
+- 一键验证：用 MapDump 采集模组记录真实开局，再离线重新生成并逐项对比，见 [docs/validation.md](docs/validation.md)。
+
+### 系统要求
+
+- Windows 10 (1903 或更新) / Windows 11，64 位。
+- Steam 版《文明6》**1.0.12.74**，并安装 **风云变幻（Gathering Storm）**。其它版本会被构建校验拒绝。
+- 用你要刷图的模组组合**至少开过一局游戏**（游戏才会写出缓存数据库）。
+- 支持的地图生成后改图模组：Sukritact's Oceans、BD - Wetlands。
+
+限制和已知差异见 [docs/limitations.md](docs/limitations.md)。
+
+### 下载和使用
+
+1. 从 [Releases](../../releases) 下载 `Civ6SeedScout-<版本>-win64.zip`，解压到任意文件夹（路径可以含空格和中文）。
+2. 双击 `SeedScout.exe`（或 `SeedScout.bat`）。会打开控制台窗口，并在浏览器打开刷图器页面。
+   程序没有数字签名，SmartScreen 提示时点“更多信息” → “仍要运行”。
+3. 先看“环境检测”页，再到“刷图要求”页开始。详细说明见 [docs/usage.md](docs/usage.md)。
+4. 关闭控制台窗口即退出（后台计算一起结束）。
+
+设置、结果和收藏保存在 `%APPDATA%\AutoCivRoller\`，程序文件夹不会被写入。
+
+### 从源码运行（开发）
+
+需要 Python 3.12 x64、numpy、Pillow。
+
+```powershell
+python seedscout\mapgen\app\server.py --open          # 网页界面
+python seedscout\mapgen\roll.py --help                # 命令行批量刷图
+cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
+python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
+python tools\build_seedscout.py --version 0.1.0       # 打包 dist\Civ6SeedScout-0.1.0-win64.zip（需要 MSVC 2022 Build Tools）
+```
+
+目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`
+采集模组与对比器）、`seedscout\luahost\hks.py` 和 `seedscout\native\gamecore_host.py`（在本进程里加载用户自己的
+游戏 DLL）、`tests\`、`tools\`（打包脚本与启动器源码）、`docs\`。
+
+### 许可
+
+MIT，见 [LICENSE](LICENSE)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+本项目与 Firaxis Games、2K、Take-Two Interactive 没有关联。《文明》是其各自所有者的商标。
+
+---
+
+## English
+
+**Civ6 Seed Scout** reproduces Civilization VI map generation (map script + random civilizations and
+city-states) offline on your own PC, filters seeds in bulk by your criteria and shows the results in your
+browser. The result is a *map seed + game seed* pair; enter both in the game's Advanced Setup to start
+exactly that map.
+
+It contains no game files: at run time it reads the game, mods and cache databases installed on your PC.
+
+### Features
+
+- Bulk rolling: map script (Rivers, Great_Steppe, ...), size, your leader, seed ranges, parallel workers.
+- Filters and scoring: key city-states near the start, foreign continents, sea, fresh water, rivers, natural
+  wonders, strategic resources, mountain tiles, Harmony in Diversity industry resources
+  ([docs/filters.md](docs/filters.md)).
+- Per-map report: 9 rings around the start plot tile by tile, all civilizations and city-states, map overview.
+- Favorites and share codes ([docs/share-codes.md](docs/share-codes.md)).
+- One-click validation against real games recorded with the MapDump capture mod
+  ([docs/validation.md](docs/validation.md)).
+
+### Requirements
+
+- Windows 10 (1903 or later) / Windows 11, 64-bit.
+- Civilization VI from Steam, version **1.0.12.74**, with **Gathering Storm**. Other builds are rejected by a
+  build check.
+- Start **at least one game** with the mod set you want to roll for (the game then writes its cache databases).
+- Supported mods that change the map after map generation: Sukritact's Oceans, BD - Wetlands.
+
+Limitations: [docs/limitations.md](docs/limitations.md).
+
+### Download and use
+
+1. Download `Civ6SeedScout-<version>-win64.zip` from [Releases](../../releases) and extract it anywhere.
+2. Run `SeedScout.exe` (or `SeedScout.bat`). A console window opens and the app opens in your browser.
+   The exe is not code-signed; on a SmartScreen warning click "More info" -> "Run anyway".
+3. Check the environment page, then set up a roll. See [docs/usage.md](docs/usage.md).
+4. Close the console window to quit (running batches stop too).
+
+Settings, results and favorites are kept in `%APPDATA%\AutoCivRoller\`; the program folder is never written.
+
+### Running from source
+
+Python 3.12 x64 with numpy and Pillow; see the commands in the Chinese section above
+(`seedscout\mapgen\app\server.py --open`, `seedscout\mapgen\roll.py`, the optional C extension, the tests and
+`tools\build_seedscout.py`, which builds the release ZIP with a private Python runtime).
+
+### License
+
+MIT, see [LICENSE](LICENSE). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Not affiliated with Firaxis Games, 2K or Take-Two Interactive. Civilization is a trademark of its owners.

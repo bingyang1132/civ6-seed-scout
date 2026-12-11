@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoCiv 刷图器</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">AutoCiv 刷图器 <span class="muted" id="ver"></span></div>
+  <nav id="tabs">
+    <a data-tab="env">环境检测</a>
+    <a data-tab="req">刷图要求</a>
+    <a data-tab="mods">模组设置</a>
+    <a data-tab="runs">运行与结果</a>
+    <a data-tab="fav">收藏<span id="fav-count"></span></a>
+    <a data-tab="val">一键验证</a>
+  </nav>
+  <div id="envbadge" class="badge"></div>
+</header>
+
+<main>
+<!-- ======================================================= 环境检测 -->
+<section id="tab-env" class="tab">
+  <h2>环境检测</h2>
+  <p class="muted">自动检测文明6安装、Mods、创意工坊和游戏缓存数据库。每一项都可以手动填写覆盖（留空 = 用自动检测的值）。保存位置：<code id="cfgpath"></code></p>
+  <div class="legend"><span class="chk ok">正常</span><span class="chk bad">有问题，需要处理</span><span class="chk info">可选 / 仅提示，不影响刷图</span></div>
+  <div id="env-warn"></div>
+  <table class="form" id="env-fields"></table>
+  <p><button id="env-save" class="primary">保存路径</button> <button id="env-refresh">重新检测</button> <span id="env-msg"></span></p>
+  <div class="grid">
+    <div><h3>游戏</h3><table id="env-info"></table></div>
+    <div><h3>和而不同及相关模组</h3><table id="env-hid"></table></div>
+  </div>
+  <h3>刷图引擎</h3>
+  <p>新批次使用：<select id="engine-sel"><option value="local">内置引擎（逐张图调用 resolve_players → session.py → scout）</option>
+    <option value="roll">roll.py 批量引擎</option></select> <button id="engine-save">保存</button> <span id="engine-msg"></span>
+    <br><span class="muted" id="engine-status"></span></p>
+  <h3>引擎内置路径（当前写死在引擎代码里，刷图实际使用的是这些）</h3>
+  <table id="env-builtin"></table>
+</section>
+
+<!-- ======================================================= 刷图要求 -->
+<section id="tab-req" class="tab">
+  <h2>刷图要求</h2>
+  <div class="presets">预设：<select id="preset-sel"><option value="">（选择预设）</option></select>
+    <button id="preset-load">载入</button> <input id="preset-name" placeholder="预设名称" maxlength="60">
+    <button id="preset-save">保存为预设</button> <button id="preset-del">删除</button> <span id="preset-msg"></span></div>
+  <div class="grid">
+    <div class="card">
+      <h3>地图</h3>
+      <table class="form">
+        <tr><th>地图脚本</th><td><select id="r-script"></select></td></tr>
+        <tr><th>地图尺寸</th><td><select id="r-size"></select></td></tr>
+        <tr><th>文明数</th><td><input id="r-majors" type="number" min="2" max="24"> <span class="muted">默认随尺寸</span></td></tr>
+        <tr><th>城邦数</th><td><input id="r-cs" type="number" min="0" max="40"> <span class="muted">和而不同默认 4/8/12/16/20/24</span></td></tr>
+        <tr><th>我的领袖</th><td><input id="r-leader-q" placeholder="搜索领袖或文明（留空 = 随机）" autocomplete="off">
+          <select id="r-leader" size="6"></select><div class="muted" id="r-leader-cur"></div></td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3>种子</h3>
+      <table class="form">
+        <tr><th>方式</th><td>
+          <label><input type="radio" name="seedmode" value="random" checked> 随机 N 对</label>
+          <label><input type="radio" name="seedmode" value="fixed_map"> 固定地图种子 + N 个游戏种子</label>
+          <label><input type="radio" name="seedmode" value="list"> 指定列表</label></td></tr>
+        <tr class="sm sm-random sm-fixed_map"><th>张数 N</th><td><input id="r-count" type="number" min="1" max="100000" value="20"></td></tr>
+        <tr class="sm sm-fixed_map"><th>地图种子</th><td><input id="r-mapseed" type="number"></td></tr>
+        <tr class="sm sm-list"><th>种子列表</th><td><textarea id="r-pairs" rows="5" placeholder="每行：地图种子 游戏种子"></textarea></td></tr>
+        <tr><th>并行数</th><td><input id="r-workers" type="number" min="1"> <span class="muted" id="r-cpu"></span></td></tr>
+      </table>
+    </div>
+  </div>
+  <div class="card">
+    <h3>筛选条件 <span class="muted">（留空 = 不检查）</span></h3>
+    <div class="cspick"><b>关键城邦</b>（可选，默认不选）：<input id="cs-q" placeholder="搜索城邦" autocomplete="off">
+      <div id="cs-list" class="chips"></div><div id="cs-sel" class="chips sel"></div></div>
+    <div id="filter-fields"></div>
+    <details><summary>评分权重（排序用）</summary><div id="score-fields" class="ffields"></div></details>
+  </div>
+  <p><button id="run-start" class="primary big">开始刷图</button> <span id="run-msg"></span></p>
+</section>
+
+<!-- ======================================================= 模组设置 -->
+<section id="tab-mods" class="tab">
+  <h2>模组设置</h2>
+  <p class="muted">有些模组在地图生成之后还会改地图（比如 Sukritact's Oceans 加海带和海洋资源）。刷图时要和你实际开局的模组一致。</p>
+  <table class="form">
+    <tr><th>模式</th><td>
+      <label><input type="radio" name="modmode" value="auto"> 自动（按游戏模组管理器里当前启用的模组）</label><br>
+      <label><input type="radio" name="modmode" value="off"> 全部关闭（只跑地图脚本）</label><br>
+      <label><input type="radio" name="modmode" value="custom"> 逐个指定</label></td></tr>
+  </table>
+  <div id="mods-warn"></div>
+  <table id="mods-table"></table>
+  <p><button id="mods-save" class="primary">保存</button> <span id="mods-msg"></span></p>
+</section>
+
+<!-- ======================================================= 运行与结果 -->
+<section id="tab-runs" class="tab">
+  <h2>运行与结果</h2>
+  <div class="runbar">批次：<select id="run-sel"></select> <button id="run-stop">停止</button> <button id="run-resume">继续</button>
+    <label><input type="checkbox" id="only-pass"> 只看通过的</label> <span id="run-engine" class="muted"></span></div>
+  <div id="run-head"></div>
+  <div class="progress"><div id="pbar"></div></div>
+  <div id="run-prog" class="muted"></div>
+  <table id="rows" class="rows"></table>
+</section>
+
+<!-- ======================================================= 收藏 -->
+<section id="tab-fav" class="tab">
+  <h2>收藏</h2>
+  <p class="muted">在“运行与结果”的结果行或地图详情里点 ☆ 收藏。收藏单独保存在 <code id="fav-path"></code>，删除刷图批次不会丢失；
+    原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、种子、模组适配）重新生成同一张图。</p>
+  <div class="card sharebox">
+    <h3>分享码</h3>
+    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
+      <b>前提：对方的模组组合（和而不同版本、其他模组）和游戏版本要和你相同</b>，否则地图会不一样；分享码里带有玩法数据库指纹，不同时导入会提醒。</p>
+    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:…），可以一行一个"></textarea><br>
+    <button id="fav-code-import" class="primary">导入分享码</button>
+  </div>
+  <p>搜索：<input id="fav-q" placeholder="备注、标签、领袖、种子…" autocomplete="off">
+    <button id="fav-export">导出勾选的（JSON 文件）</button>
+    <label class="filebtn">从文件导入…<input type="file" id="fav-import-file" accept=".json,application/json"></label>
+    <span id="fav-msg"></span></p>
+  <div id="fav-warn"></div>
+  <table id="fav-list" class="rows favs"></table>
+</section>
+
+<!-- ======================================================= 一键验证 -->
+<section id="tab-val" class="tab">
+  <h2>一键验证</h2>
+  <p class="muted">用实机采集（游戏里 MapDump 模组记录的地图）检查离线生成是否和游戏一致：按同样的种子和玩家重新生成，再逐阶段对比。</p>
+  <p><button id="val-collect">从游戏日志导入新采集</button> <span class="muted">（运行 collect.py，读取 Lua.log；可以反复运行）</span></p>
+  <pre id="val-collect-out" class="out hidden"></pre>
+  <table id="val-table"></table>
+  <div id="val-detail"></div>
+</section>
+</main>
+
+<div id="detail" class="overlay hidden">
+  <div class="ovbar"><b id="detail-title"></b> <a id="detail-open" target="_blank" rel="noopener">在新标签页打开</a> <button id="detail-star">☆ 收藏</button> <button id="detail-share">复制分享码</button> <button id="detail-close">关闭 ✕</button></div>
+  <iframe id="detail-frame" title="地图详情"></iframe>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

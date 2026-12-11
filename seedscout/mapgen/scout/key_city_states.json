@@ -1,0 +1,4 @@
+{
+  "_comment": "Key city-states flagged with a star. CivilizationType, short type or Chinese name. 哈瓦那 = CIVILIZATION_CSE_HAVANA (HD_CityStatesDiversity). '阿卡萨' was read as 阿卡德 = CIVILIZATION_AKKAD; if 阿卡普尔科 (CIVILIZATION_CSD_ACAPULCO) was meant, add it here.",
+  "key_city_states": ["CIVILIZATION_CSE_HAVANA", "CIVILIZATION_AKKAD"]
+}

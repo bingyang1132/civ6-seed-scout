@@ -1,0 +1,37 @@
+Third-party software bundled with Civ6 Seed Scout
+==================================================
+
+runtime\ (python.exe, python3*.dll, DLLs\, Lib\)
+  Python {PYVER} - Copyright (c) 2001 Python Software Foundation. All rights reserved.
+  Licence: PSF License Agreement for Python, plus the licences of components bundled
+  with CPython (OpenSSL, libffi, SQLite, zlib, bzip2, xz/liblzma, expat, mpdecimal, ...).
+  Full text: licenses\Python-LICENSE.txt
+
+runtime\Lib\site-packages\numpy, runtime\Lib\site-packages\numpy.libs
+  NumPy - Copyright (c) 2005-2025, NumPy Developers. Licence: BSD-3-Clause.
+  The Windows wheel bundles OpenBLAS (BSD-3-Clause), LAPACK (BSD-3-Clause-Open-MPI),
+  the GCC runtime library (GPL-3.0-or-later WITH GCC-exception-3.1) inside
+  numpy.libs\libscipy_openblas*.dll, and the Microsoft C++ runtime (msvcp140-*.dll).
+  Full texts: licenses\numpy\ (LICENSE.txt and per-component files).
+
+runtime\Lib\site-packages\PIL
+  Pillow - Copyright (c) 2010 Jeffrey A. Clark and contributors; PIL Copyright (c)
+  1997-2011 Secret Labs AB, 1995-2011 Fredrik Lundh. Licence: MIT-CMU (HPND).
+  The Windows wheel statically includes libjpeg-turbo, libpng, zlib, libtiff, libwebp,
+  FreeType, lcms2, OpenJPEG, HarfBuzz and others under their own licences.
+  Full text: licenses\pillow\LICENSE
+
+runtime\vcruntime140.dll, runtime\vcruntime140_1.dll
+  Microsoft Visual C++ Runtime - Copyright (c) Microsoft Corporation.
+  Redistributed as "Distributable Code" under the Microsoft Visual Studio licence terms,
+  unmodified, together with the Python runtime that requires it.
+
+engine\mapgen\eastl_sort.py
+  Re-implementation of the sort algorithm of EA's EASTL (Copyright (C) Electronic Arts Inc.,
+  BSD-3-Clause) so that map generation orders elements exactly like the game.
+
+Civilization VI
+  Seed Scout contains no files from Sid Meier's Civilization VI. At run time it loads the
+  DLLs, scripts and databases of the copy installed on the user's computer.
+  Civilization VI (c) Take-Two Interactive Software, Inc.; developed by Firaxis Games.
+  This project is not affiliated with or endorsed by them.
