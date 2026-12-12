@@ -15,6 +15,7 @@ Civ6 Seed Scout / 文明6 刷图器   version {VERSION}
   * 至少用你要刷图的模组组合进入过一次游戏（开局即可），让游戏生成
     文档\My Games\Sid Meier's Civilization VI\Cache 里的 DebugGameplay.sqlite / DebugConfiguration.sqlite。
     刷图器读取这些缓存数据库；如果改了模组组合，请再开一局让缓存更新。
+    刷图器会保存一份和而不同局的数据：之后游戏停在主菜单、缓存被原版数据覆盖时，自动使用保存的那份。
   * 不需要安装 Python：runtime\ 文件夹里带有私有的 Python 3.12、numpy、Pillow 和 VC 运行库。
   * 游戏可以同时运行，刷图器只读游戏目录、模组目录和创意工坊目录，从不修改它们。
 

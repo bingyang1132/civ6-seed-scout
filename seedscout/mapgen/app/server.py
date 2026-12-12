@@ -36,7 +36,7 @@ import hidmeta  # noqa: E402
 import paths  # noqa: E402
 import validate  # noqa: E402
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -93,16 +93,27 @@ class App:
             if sd not in sys.path:
                 sys.path.insert(0, sd)
             import l10n
+            # the table lists the types of ONE gameplay DB: rebuilt when the DB in use has other types
+            # (fingerprint kept next to the cache), e.g. first built from base-game data, then HID
+            with self.lock:
+                f = self.env()["fields"]
+                db = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
+                fp, side = hidmeta.fingerprint(db), l10n.CACHE + ".fp"
+                try:
+                    with open(side, encoding="utf-8") as fh:
+                        have = fh.read().strip()
+                except OSError:
+                    have = None
+                stale = not os.path.isfile(l10n.CACHE) or (fp and have != fp)
+                if db and stale and self._l10n_tried != (db, fp):
+                    self._l10n_tried = (db, fp)
+                    print("building the name table: %s" % l10n.CACHE, flush=True)
+                    l10n.build(db=db, out=l10n.CACHE, verbose=False)
+                    if fp:
+                        with open(side, "w", encoding="utf-8") as fh:
+                            fh.write(fp)
             if not os.path.isfile(l10n.CACHE):
-                with self.lock:
-                    f = self.env()["fields"]
-                    db = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
-                    if db and not os.path.isfile(l10n.CACHE) and self._l10n_tried != db:
-                        self._l10n_tried = db
-                        print("building the name table (first run): %s" % l10n.CACHE, flush=True)
-                        l10n.build(db=db, out=l10n.CACHE, verbose=False)
-                if not os.path.isfile(l10n.CACHE):
-                    return None
+                return None
             return l10n.Names(l10n.CACHE)
         except Exception:  # noqa: BLE001
             return None
@@ -129,6 +140,17 @@ class App:
                  "fingerprint": hidmeta.fingerprint(gdb)}
             self._meta, self._meta_key = m, (key, mt)
             return m
+
+    def require_hid_data(self):
+        """Refuse to generate from base-game data while HID is installed and enabled: the maps would silently
+        differ from the game (the game rewrites its cache DB with base-game data when it is started)."""
+        e = self.env()
+        g = e["fields"]["gameplay_db"]
+        hid_on = any(h["main"] and h["enabled"] is not False for h in e["info"].get("hid") or [])
+        if hid_on and g["source"] != "manual" and g["ok"] and not detect.has_hid(g["value"]):
+            raise ValueError("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），刷图器也还没有保存过"
+                             "和而不同数据，现在生成的图会和游戏里不一样。请启用和而不同开一局（到第一回合即可），"
+                             "再回到“设置 → 环境检测”点刷新。")
 
     def valid_lists(self):
         """{source: set of keys} of the meta lists (None when this DB has no such data) for rule validation."""
@@ -284,6 +306,7 @@ class App:
         for k in ("engine_dir", "python_exe", "mods_dir"):
             if not f[k]["ok"]:
                 raise ValueError("环境未就绪：%s" % f[k]["label"])
+        self.require_hid_data()
         scripts = {s["script"]: s for s in meta["scripts"]}
         script = req.get("script")
         if script not in scripts:
@@ -675,7 +698,9 @@ class Handler(BaseHTTPRequestHandler):
             A.validator.collect(A.p("python_exe"), A.p("engine_dir"), A.p("captures_dir"))
             return self._send(200, {"ok": True})
         if len(parts) == 4 and parts[:2] == ["api", "captures"] and parts[3] == "validate":
-            A.validator.start(parts[2], A.p("captures_dir"), A.p("python_exe"), A.p("engine_dir"))
+            A.require_hid_data()
+            A.validator.start(parts[2], A.p("captures_dir"), A.p("python_exe"), A.p("engine_dir"),
+                              dbs={"AUTOCIV_GAMEPLAY_DB": A.p("gameplay_db"), "AUTOCIV_CONFIG_DB": A.p("config_db")})
             return self._send(200, {"ok": True})
         return self._err(404, "not found")
 

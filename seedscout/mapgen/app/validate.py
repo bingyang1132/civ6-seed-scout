@@ -113,7 +113,7 @@ class Validator:
             json.dump(st, f, ensure_ascii=False, indent=1)
         os.replace(p + ".tmp", p)
 
-    def start(self, name, captures_dir, python, engine_dir):
+    def start(self, name, captures_dir, python, engine_dir, dbs=None):
         if not NAME_RX.match(name or ""):
             raise ValueError("无效的采集名")
         cdir = os.path.join(captures_dir, name)
@@ -126,13 +126,16 @@ class Validator:
                 raise ValueError("正在验证中")
             vd = self._vdir(name)
             os.makedirs(vd, exist_ok=True)
-            t = threading.Thread(target=self._run, args=(name, cdir, vd, args, info, python, engine_dir), daemon=True)
+            t = threading.Thread(target=self._run, args=(name, cdir, vd, args, info, python, engine_dir, dbs), daemon=True)
             self.jobs[name] = t
             self._save(name, {"state": "running", "stage": "生成地图", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                               "args": info})
             t.start()
 
-    def _run(self, name, cdir, vd, args, info, python, engine_dir):
+    def _run(self, name, cdir, vd, args, info, python, engine_dir, dbs=None):
+        # the engine reads the DBs the app uses (the kept HID copy when the live cache holds base-game data)
+        envd = dict(os.environ)
+        envd.update({k: v for k, v in (dbs or {}).items() if v})
         run = os.path.join(vd, "run")
         cj = os.path.join(vd, "compare.json")
         for p in (cj,):
@@ -144,7 +147,7 @@ class Validator:
             t0 = time.time()
             cmd = [python, os.path.join(engine_dir, "session.py")] + args + ["--lite", "--out", run]
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600,
-                               cwd=engine_dir, creationflags=CREATE_NO_WINDOW)
+                               cwd=engine_dir, creationflags=CREATE_NO_WINDOW, env=envd)
             log.append("$ " + subprocess.list2cmdline(cmd) + "\n" + ((p.stderr or "") + (p.stdout or ""))[-3000:])
             st["gen_seconds"] = round(time.time() - t0, 1)
             if p.returncode != 0 or not os.path.isfile(os.path.join(run, "meta.json")):
@@ -153,7 +156,7 @@ class Validator:
             self._save(name, st)
             cmd = [python, os.path.join(engine_dir, "capture", "compare_capture.py"), cdir, run, "--json", cj]
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800,
-                               cwd=engine_dir, creationflags=CREATE_NO_WINDOW)
+                               cwd=engine_dir, creationflags=CREATE_NO_WINDOW, env=envd)
             st["compare_output"] = (p.stdout or "")[-20000:]
             log.append("$ " + subprocess.list2cmdline(cmd) + "\n" + (p.stderr or "")[-3000:])
             res = None

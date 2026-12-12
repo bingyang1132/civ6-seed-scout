@@ -1,6 +1,6 @@
 """Build the distributable Civ6 Seed Scout (刷图器) folder + ZIP from a source tree and the LOCAL Python install.
 
-    python tools\\build_seedscout.py [--version 0.2.1] [--no-zip] [--skip-launcher] [--from-public [DIR]]
+    python tools\\build_seedscout.py [--version 0.2.2] [--no-zip] [--skip-launcher] [--from-public [DIR]]
 
 Source tree: the tree this script lives in. Two layouts are recognised: the public repository (engine under
 seedscout\\mapgen, seedscout\\luahost, seedscout\\native) and the development layout (mapgen\\, luahost\\,
@@ -307,7 +307,7 @@ def dir_size(d):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", default="0.2.1")
+    ap.add_argument("--version", default="0.2.2")
     ap.add_argument("--no-zip", action="store_true")
     ap.add_argument("--skip-launcher", action="store_true", help="keep an already built dist\\_build\\SeedScout.exe")
     ap.add_argument("--from-public", nargs="?", const=os.path.join(ROOT, "public", "civ6-seed-scout"), default=None,

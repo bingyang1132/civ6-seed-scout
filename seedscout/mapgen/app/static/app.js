@@ -78,7 +78,7 @@ function renderEnv(j) {
     const manual = x.source === "manual" ? x.value : "";
     return `<tr><th>${esc(x.label)}</th><td>
       <input class="path" data-field="${esc(k)}" value="${esc(manual)}" placeholder="${esc(x.auto ? "自动：" + x.auto : (k === "runs_dir" ? "自动：" + x.value : "未检测到，请手动填写"))}">
-      <div>${x.source === "manual" ? '<span class="muted">手动</span> ' : (x.source === "auto" ? '<span class="muted">自动</span> ' : "")}${checks}</div></td></tr>`;
+      <div>${x.source === "manual" ? '<span class="muted">手动</span> ' : (x.source === "auto" ? '<span class="muted">自动</span> ' : (x.source === "saved" ? '<span class="muted">已保存的和而不同数据</span> ' : ""))}${checks}</div></td></tr>`;
   });
   $("#env-fields").innerHTML = rows.join("");
   const i = e.info, db = i.databases || {};

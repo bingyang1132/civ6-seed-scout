@@ -103,6 +103,51 @@ def check_gameplay_db(p):
     return c
 
 
+def has_hid(p):
+    """True when this gameplay DB was written by a game with Harmony in Diversity enabled (HD_ tables)."""
+    return bool(p) and os.path.isfile(p) and any(x.startswith("HD_") for x in _sqlite_tables(p))
+
+
+def saved_hid_dbs(home):
+    """Newest DB snapshot in <home>/db_snapshots whose gameplay DB contains HID.
+    -> {"gameplay_db", "config_db", "created", "source_mtime"} or None."""
+    best = None
+    for side in glob.glob(os.path.join(home or "", "db_snapshots", "*", "snapshot.json")):
+        d = os.path.dirname(side)
+        g, c = os.path.join(d, "DebugGameplay.sqlite"), os.path.join(d, "DebugConfiguration.sqlite")
+        if not (os.path.isfile(g) and os.path.isfile(c)):
+            continue
+        try:
+            with open(side, encoding="utf-8") as f:
+                j = json.load(f)
+        except (OSError, ValueError):
+            continue
+        created = str(j.get("created") or "")
+        if (best is None or created > best["created"]) and has_hid(g):
+            best = {"gameplay_db": g, "config_db": c, "created": created,
+                    "source_mtime": ((j.get("sources") or {}).get("gameplay_db") or {}).get("mtime")}
+    return best
+
+
+_REMEMBERED = {}
+
+
+def remember_hid_dbs(gameplay_db, config_db, home):
+    """Keep a copy of the live cache DBs while they hold an HID game: the game overwrites them with base-game
+    data as soon as it is started again (main menu), and the roller then falls back to this copy.
+    Once per (file, mtime); files younger than 20 s are left for the next call (the game may still be writing)."""
+    try:
+        st = os.stat(gameplay_db)
+        key = (gameplay_db, st.st_mtime, st.st_size)
+        if key in _REMEMBERED or time.time() - st.st_mtime < 20 or not os.path.isfile(config_db or ""):
+            return
+        engine_env.snapshot_dbs(engine_env.Env(explicit={"gameplay_db": gameplay_db, "config_db": config_db}),
+                                root=os.path.join(home, "db_snapshots"))
+        _REMEMBERED[key] = True
+    except Exception:  # noqa: BLE001  (best effort: a failed copy only means no fallback later)
+        pass
+
+
 def check_config_db(p):
     c = [_check("文件存在", p and os.path.isfile(p))]
     if c[0]["ok"]:
@@ -309,6 +354,20 @@ def _fmt(t):
 def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     auto, info = auto_paths(engine_dir_default, **auto_kw)
     eff = resolve(cfg_paths, auto, home)
+    # HID is the default data set: the live cache DB is used while it holds an HID game (and a copy is kept);
+    # otherwise (game sitting in the main menu, or the last game was played without HID) the newest kept copy
+    # is used. A manually set path is never replaced.
+    saved, live_g = None, eff["gameplay_db"]
+    if live_g[1] != "manual":
+        if has_hid(live_g[0]):
+            if eff["config_db"][0]:
+                remember_hid_dbs(live_g[0], eff["config_db"][0], home)
+        else:
+            saved = saved_hid_dbs(home)
+            if saved:
+                eff["gameplay_db"] = (saved["gameplay_db"], "saved")
+                if eff["config_db"][1] != "manual":
+                    eff["config_db"] = (saved["config_db"], "saved")
     fields = {}
     for k, (v, src) in eff.items():
         checks = CHECKS[k](v) if v else [_check("未设置", False, k in OPTIONAL_FIELDS,
@@ -328,10 +387,18 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     for k in ("gameplay_db", "config_db"):
         t = _mtime(eff[k][0]) if eff[k][0] else None
         dbs[k] = {"path": eff[k][0], "mtime": _fmt(t), "age_hours": round((time.time() - t) / 3600, 1) if t else None}
-        if t and t_mods and t < t_mods - 60:
+        if t and t_mods and t < t_mods - 60 and eff[k][1] != "saved":
             warnings.append("%s（%s）早于 Mods.sqlite（%s）：上次开局之后改过模组设置，数据库可能不是当前模组组合。"
                             "请进游戏开一局（到第一回合即可）再回来刷新。" % (FIELD_LABELS[k], _fmt(t), _fmt(t_mods)))
     info["databases"] = dbs
+    info["saved_hid"] = saved
+    if saved:
+        warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），已改用上次保存的"
+                        "和而不同数据（来自 %s 的一局）。如果之后改过模组组合，请用新组合开一局（到第一回合即可）再回来刷新。"
+                        % (saved["source_mtime"] or saved["created"]))
+    elif live_g[1] != "manual" and live_g[0] and os.path.isfile(live_g[0]) and not has_hid(live_g[0]):
+        warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），也没有保存过和而不同数据："
+                        "领袖、城邦、资源列表现在是原版内容。请启用和而不同开一局（到第一回合即可），再回来点刷新。")
     info["mods_sqlite_mtime"] = _fmt(t_mods)
     en = enabled_mods(mods_sqlite)
     info["enabled_group"] = en["group"] if en else None
