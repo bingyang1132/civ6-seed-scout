@@ -186,7 +186,13 @@ def script_spec(script):
     if not script:
         return None
     base = os.path.basename(str(script).replace("\\", "/"))
-    if os.path.exists(os.path.join(HD_MAPS, base)):
+    hd = HD_MAPS
+    try:
+        import env as _env
+        hd = os.path.join(_env.current().hid_dir() or "", "Maps") if _env.current().hid_dir() else HD_MAPS
+    except Exception:  # noqa: BLE001
+        pass
+    if os.path.exists(os.path.join(hd, base)):
         return "MOD:" + base
     return "XP2:" + base
 

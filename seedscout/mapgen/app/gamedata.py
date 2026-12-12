@@ -1,6 +1,6 @@
 """Lists for the request form, read from the game / mod files and DBs (read-only).
 
-map_scripts(mods_dir, loc_db)   HID map scripts: every Maps/*.lua of Civ6HarmonyInDiversity, Chinese name from the
+map_scripts(hid_dir, loc_db)    HID map scripts: every Maps/*.lua of the HID mod folder, Chinese name from the
                                 mod's Configs/HD_Texts.sql (zh_Hans_CN rows) for its own scripts, else the game's
                                 localization DB (LOC_MAP_<STEM>), else the file name. 千河 / 大草原 first.
 map_sizes(config_db)            six standard sizes with default majors (MapSizes.DefaultPlayers) and city states
@@ -32,9 +32,9 @@ def _ro(path):
     return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
 
 
-def _hid_texts(mods_dir):
+def _hid_texts(hid_dir):
     """{LOC tag: zh text} from the HID mod's Configs/HD_Texts.sql (literal zh_Hans_CN tuples only)."""
-    p = os.path.join(mods_dir or "", HID_FOLDER, "Configs", "HD_Texts.sql")
+    p = os.path.join(hid_dir or "", "Configs", "HD_Texts.sql")
     out = {}
     try:
         with open(p, encoding="utf-8-sig", errors="replace") as f:
@@ -60,20 +60,21 @@ def _loc(loc_db, tags):
         return {}
 
 
-def map_scripts(mods_dir, loc_db=None):
-    maps_dir = os.path.join(mods_dir or "", HID_FOLDER, "Maps")
-    if not os.path.isdir(maps_dir):
+def map_scripts(hid_dir, loc_db=None):
+    """hid_dir: the HID mod folder wherever it is installed (Mods or Steam Workshop), '' when absent."""
+    maps_dir = os.path.join(hid_dir or "", "Maps")
+    if not hid_dir or not os.path.isdir(maps_dir):
         return []
     files = sorted(f for f in os.listdir(maps_dir) if f.lower().endswith(".lua"))
     own = {}
     try:
-        root = ET.parse(os.path.join(mods_dir, HID_FOLDER, "Configs", "MapScripts.xml")).getroot()
+        root = ET.parse(os.path.join(hid_dir, "Configs", "MapScripts.xml")).getroot()
         for r in root.iter("Row"):
             if r.get("File") and r.get("Name"):
                 own[r.get("File")] = r.get("Name")
     except (OSError, ET.ParseError):
         pass
-    texts = _hid_texts(mods_dir)
+    texts = _hid_texts(hid_dir)
     fallback_tags = {f: "LOC_MAP_" + f[:-4].upper().replace("_XP2", "") for f in files}
     loc = _loc(loc_db, sorted(set(fallback_tags.values())))
     out = []

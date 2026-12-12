@@ -49,7 +49,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.2.2       # 打包 dist\Civ6SeedScout-0.2.2-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.2.3       # 打包 dist\Civ6SeedScout-0.2.3-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`

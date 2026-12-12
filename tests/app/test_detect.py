@@ -128,8 +128,20 @@ class FakeTree(unittest.TestCase):
         import shutil
         shutil.rmtree(os.path.join(self.mods, "Civ6HarmonyInDiversity"))
         d = self.detect()
-        self.assertFalse(d["fields"]["mods_dir"]["complete"])
-        self.assertTrue(any("和而不同" in w for w in d["warnings"]))
+        self.assertEqual(d["info"]["hid_dir"], "")
+        self.assertTrue(any("没有找到和而不同" in w for w in d["warnings"]))
+
+    def test_hid_from_workshop(self):
+        # HID subscribed on the Workshop: a numbered folder, found by its mod id
+        import shutil
+        shutil.rmtree(os.path.join(self.mods, "Civ6HarmonyInDiversity"))
+        item = os.path.join(self.ws, "1958135962")
+        touch(os.path.join(item, "DL.modinfo"), '<?xml version="1.0"?>\n<Mod id="%s" version="2.2">' % detect.HID_GUID)
+        touch(os.path.join(item, "Maps", "Rivers.lua"))
+        d = self.detect()
+        self.assertEqual(os.path.normcase(d["info"]["hid_dir"]), os.path.normcase(item))
+        self.assertTrue(any(h["main"] for h in d["info"]["hid"]))
+        self.assertFalse(any("没有找到和而不同" in w for w in d["warnings"]))
 
     def test_registry_regex_fallback(self):
         # a syntax error mid-edit must not break detection

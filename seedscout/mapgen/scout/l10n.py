@@ -198,7 +198,12 @@ def _source_files():
     mods = sorted(walk(MODS), key=lambda p: (p.lower().startswith(hid), p.lower()))
     # scenario DLC/text (CivRoyale renames FEATURE_ICE etc.) is never loaded in a normal game
     files = [f for f in files if os.path.isfile(f) and "scenario" not in f.lower()]
-    return files, mods, sorted(walk(WORKSHOP), key=str.lower)
+    ws = sorted(walk(WORKSHOP), key=str.lower)
+    if e.hid_dir() and not any(p.lower().startswith(hid) for p in mods):
+        # HID subscribed on the Workshop: its text overrides like the local copy does (not fill-only)
+        mods += [p for p in ws if p.lower().startswith(hid)]
+        ws = [p for p in ws if not p.lower().startswith(hid)]
+    return files, mods, ws
 
 
 def _resolve(text, table, depth=0):

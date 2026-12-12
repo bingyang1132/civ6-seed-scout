@@ -94,7 +94,7 @@ function renderEnv(j) {
     `<tr><td>${esc(h.folder)}${h.main ? "" : ' <span class="muted">（可选子模组）</span>'}</td><td>${esc(h.version || "-")}</td><td>${
       h.enabled == null ? stateSpan("info", "未知（没有 Mods.sqlite）") : h.enabled ? stateSpan("ok", "已启用") :
       h.main ? stateSpan("bad", "未启用") : stateSpan("info", "未启用（可选）")}</td></tr>`).join("") +
-    ((i.hid || []).some(h => h.main) ? "" : `<tr><td colspan="3">${stateSpan("bad", "Mods 目录里没有找到和而不同")}</td></tr>`);
+    ((i.hid || []).some(h => h.main) ? "" : `<tr><td colspan="3">${stateSpan("bad", "本地 Mods 目录和创意工坊目录里都没有找到和而不同")}</td></tr>`);
   $("#env-builtin").innerHTML = "<tr><th>文件</th><th>变量</th><th>值</th><th>存在</th></tr>" + (i.engine_builtin || []).map(b =>
     `<tr><td>${esc(b.file)}</td><td>${esc(b.name)}</td><td>${esc(b.value)}</td><td>${b.exists ? stateSpan("ok", "存在") : stateSpan("bad", "不存在")}</td></tr>`).join("");
   $("#engine-sel").value = j.engine.choice || "local";

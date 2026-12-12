@@ -53,13 +53,14 @@ def fingerprint(gameplay_db):
     return fp
 
 
-def _hid_zh_texts(mods_dir, tags):
+def _hid_zh_texts(mods_dir, tags, hid_dir=None):
     """zh_Hans_CN text of the wanted LOC tags from the HID mod family's .sql files (literal tuples only)."""
     out = {}
-    if not mods_dir or not tags:
+    if not tags:
         return out
     files = []
-    for d in [os.path.join(mods_dir, "Civ6HarmonyInDiversity")] + sorted(glob.glob(os.path.join(mods_dir, "HD_*"))):
+    for d in [hid_dir or os.path.join(mods_dir or "", "Civ6HarmonyInDiversity")] + \
+            (sorted(glob.glob(os.path.join(mods_dir, "HD_*"))) if mods_dir else []):
         files += glob.glob(os.path.join(d, "**", "*.sql"), recursive=True)
     rx = re.compile(r'"zh_Hans_CN"\s*,\s*"(LOC_[A-Z0-9_]+)"\s*,\s*"((?:[^"]|"")*)"')
     for p in files:
@@ -151,8 +152,9 @@ def _rule_lists(out, gameplay_db, zh, U):
     out["map_sizes"] = {m: {"W": w, "H": h, "natural_wonders": n} for m, w, h, n in maps}
 
 
-def lists(gameplay_db, names, mods_dir, loc_db, engine_dir):
-    key = (gameplay_db, os.path.getmtime(gameplay_db) if gameplay_db and os.path.isfile(gameplay_db) else 0, mods_dir)
+def lists(gameplay_db, names, mods_dir, loc_db, engine_dir, hid_dir=None):
+    key = (gameplay_db, os.path.getmtime(gameplay_db) if gameplay_db and os.path.isfile(gameplay_db) else 0, mods_dir,
+           hid_dir)
     if key in _LIST_CACHE:
         return _LIST_CACHE[key]
     out = {"industry_categories": [], "natural_wonders": [], "strategic_resources": [], "resources": [], "features": [],
@@ -172,7 +174,7 @@ def lists(gameplay_db, names, mods_dir, loc_db, engine_dir):
         btypes = sorted({b for c in U.categories for b in c["buildings"]})
         tags = {"LOC_%s_NAME" % b for b in btypes}
         bz = _loc(loc_db, tags)
-        bz.update(_hid_zh_texts(mods_dir, tags))
+        bz.update(_hid_zh_texts(mods_dir, tags, hid_dir))
         bname = {b: re.sub(r"\[[^\]]*\]", "", bz.get("LOC_%s_NAME" % b, "")).strip() or _pretty(b) for b in btypes}
         out["industry_categories"] = [{"key": c["key"], "zh": c["zh"], "en": c["en"], "resources": c["resources"],
                                        "buildings_zh": [bname[b] for b in c["buildings"]]} for c in U.categories]

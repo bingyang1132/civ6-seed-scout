@@ -36,7 +36,7 @@ import hidmeta  # noqa: E402
 import paths  # noqa: E402
 import validate  # noqa: E402
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -121,7 +121,8 @@ class App:
     def meta(self):
         e = self.env()
         f = e["fields"]
-        key = tuple(f[k]["value"] for k in ("mods_dir", "gameplay_db", "config_db", "user_dir", "engine_dir"))
+        hid = e["info"].get("hid_dir") or ""
+        key = tuple(f[k]["value"] for k in ("mods_dir", "gameplay_db", "config_db", "user_dir", "engine_dir")) + (hid,)
         mt = tuple(os.path.getmtime(v) if v and os.path.isfile(v) else 0 for v in key)
         with self.lock:
             if self._meta is not None and self._meta_key == (key, mt):
@@ -129,8 +130,8 @@ class App:
             nm = self.names()
             loc = os.path.join(f["user_dir"]["value"], "Cache", "DebugLocalization.sqlite") if f["user_dir"]["value"] else None
             gdb = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
-            lists = hidmeta.lists(gdb, nm, f["mods_dir"]["value"], loc, f["engine_dir"]["value"])
-            m = {"scripts": gamedata.map_scripts(f["mods_dir"]["value"], loc),
+            lists = hidmeta.lists(gdb, nm, f["mods_dir"]["value"], loc, f["engine_dir"]["value"], hid)
+            m = {"scripts": gamedata.map_scripts(hid, loc),
                  "sizes": gamedata.map_sizes(f["config_db"]["value"] if f["config_db"]["ok"] else None),
                  "leaders": gamedata.leaders(gdb, nm), "city_states": gamedata.city_states(gdb, nm),
                  "rule_ui": filterspec.ui_catalog(), "templates": filterspec.TEMPLATES,

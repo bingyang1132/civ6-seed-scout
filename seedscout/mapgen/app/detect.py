@@ -58,11 +58,18 @@ def check_game_dir(p):
 
 def check_mods_dir(p):
     c = [_check("目录存在", p and os.path.isdir(p))]
-    if c[0]["ok"]:
-        c.append(_check("和而不同 " + HID_FOLDER, os.path.isfile(os.path.join(p, HID_FOLDER, "DL.modinfo")), False,
-                        "没有找到和而不同（%s\\DL.modinfo）" % HID_FOLDER))
-        c.append(_check("HID 地图脚本 Maps\\Rivers.lua", os.path.isfile(os.path.join(p, HID_FOLDER, "Maps", "Rivers.lua"))))
     return c
+
+
+def find_hid(mods_dir, workshop_dir):
+    """Folder of Harmony in Diversity: Mods\\Civ6HarmonyInDiversity, else any folder of the Mods dir or of the
+    Steam Workshop dir (items are numbered folders) whose .modinfo carries HID's mod id. '' when absent."""
+    try:
+        e = engine_env.Env(explicit={"mods_dir": mods_dir, "workshop_dir": workshop_dir}, use_config=False)
+        d = e.find_mod(HID_GUID, HID_FOLDER)
+        return d if d and os.path.isdir(os.path.join(d, "Maps")) else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def check_workshop_dir(p):
@@ -284,16 +291,21 @@ def map_mod_status(registry, workshop_dir, mods_dir, enabled):
     return res
 
 
-def hid_related(mods_dir, enabled):
-    """HID main mod + HD_* companion folders in the Mods dir, with enabled state when known."""
+def hid_related(mods_dir, enabled, hid_dir=""):
+    """HID main mod (hid_dir: wherever it was found, Mods or Workshop) + HD_* companion folders in the Mods dir,
+    with enabled state when known."""
     out = []
-    if not mods_dir or not os.path.isdir(mods_dir):
-        return out
     en_paths = {os.path.normcase(os.path.dirname(os.path.normpath(m["path"] or ""))) for m in (enabled or {}).get("mods", [])}
-    for n in sorted(os.listdir(mods_dir)):
-        d = os.path.join(mods_dir, n)
-        if not os.path.isdir(d) or not (n == HID_FOLDER or n.startswith("HD_")):
+    main = os.path.normcase(os.path.normpath(hid_dir)) if hid_dir else ""
+    cands = [hid_dir] if hid_dir else []
+    if mods_dir and os.path.isdir(mods_dir):
+        cands += [os.path.join(mods_dir, n) for n in sorted(os.listdir(mods_dir)) if n.startswith("HD_")]
+    for d in cands:
+        n = os.path.basename(os.path.normpath(d))
+        if not os.path.isdir(d):
             continue
+        if main and os.path.normcase(os.path.normpath(d)) == main and n != HID_FOLDER:
+            n = "%s（创意工坊 %s）" % (HID_FOLDER, n) if n.isdigit() else n
         mi = glob.glob(os.path.join(d, "*.modinfo"))
         ver = None
         if mi:
@@ -303,7 +315,8 @@ def hid_related(mods_dir, enabled):
                     ver = m.group(1) if m else None
             except OSError:
                 pass
-        out.append({"folder": n, "modinfo": bool(mi), "version": ver, "main": n == HID_FOLDER,
+        out.append({"folder": n, "modinfo": bool(mi), "version": ver, "path": d,
+                    "main": bool(main) and os.path.normcase(os.path.normpath(d)) == main,
                     "enabled": None if enabled is None else os.path.normcase(os.path.normpath(d)) in en_paths})
     return out
 
@@ -404,10 +417,12 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     info["enabled_group"] = en["group"] if en else None
     info["enabled_mod_count"] = len(en["mods"]) if en else None
     info["enabled_mod_ids"] = [m["id"] for m in en["mods"]] if en else None
-    info["hid"] = hid_related(eff["mods_dir"][0], en)
-    if not any(h["folder"] == HID_FOLDER for h in info["hid"]):
-        warnings.append("没有找到和而不同（%s）。刷图引擎依赖它的地图脚本。" % HID_FOLDER)
-    elif en is not None and not any(h["folder"] == HID_FOLDER and h["enabled"] for h in info["hid"]):
+    info["hid_dir"] = find_hid(eff["mods_dir"][0], eff["workshop_dir"][0])
+    info["hid"] = hid_related(eff["mods_dir"][0], en, info["hid_dir"])
+    if not info["hid_dir"]:
+        warnings.append("没有找到和而不同：本地 Mods 目录和 Steam 创意工坊目录里都没有。目前刷图器只支持和而不同的地图脚本，"
+                        "请先订阅并启用和而不同；如果已经订阅，请在上面手动填写“Steam 创意工坊目录”（…\\steamapps\\workshop\\content\\289070）。")
+    elif en is not None and not any(h["main"] and h["enabled"] for h in info["hid"]):
         warnings.append("和而不同在当前模组组（%s）里没有启用。" % en["group"])
     reg = load_postpass_registry(eff["engine_dir"][0])
     info["registry_error"] = reg["error"]
