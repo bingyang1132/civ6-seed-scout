@@ -56,7 +56,9 @@ python tools\build_seedscout.py --version 0.2.2       # 打包 dist\Civ6SeedScou
 采集模组与对比器）、`seedscout\luahost\hks.py` 和 `seedscout\native\gamecore_host.py`（在本进程里加载用户自己的
 游戏 DLL）、`tests\`、`tools\`（打包脚本与启动器源码）、`docs\`。
 
-### 许可
+### 致谢与许可
+
+感谢 [利牙菠萝](https://space.bilibili.com/542430892) 的赞助。
 
 MIT，见 [LICENSE](LICENSE)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
@@ -112,7 +114,9 @@ Python 3.12 x64 with numpy and Pillow; see the commands in the Chinese section a
 (`seedscout\mapgen\app\server.py --open`, `seedscout\mapgen\roll.py`, the optional C extension, the tests and
 `tools\build_seedscout.py`, which builds the release ZIP with a private Python runtime).
 
-### License
+### Acknowledgements and license
+
+Thanks to [利牙菠萝](https://space.bilibili.com/542430892) for sponsoring this project.
 
 MIT, see [LICENSE](LICENSE). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
