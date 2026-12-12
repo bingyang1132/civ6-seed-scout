@@ -259,6 +259,8 @@ class Session:
         for k, v in (map_cfg or {}).items():
             self.map_cfg_source[k] = "command line"
         self.map_cfg = dict(base, **(map_cfg or {}))
+        # advanced-setup map options given explicitly (--map-options), recorded in meta.json
+        self.map_options = dict(map_cfg or {})
         self.game_cfg = dict(DEFAULT_GAME_CFG, **(game_cfg or {}))
         self.cfg_reads = {}
         self.stubs = {}       # name -> [count, first_where]
@@ -577,6 +579,15 @@ class Session:
             return get
         reg("cfg_map", cfg(self.map_cfg, "map"))
         reg("cfg_game", cfg(self.game_cfg, "game"))
+        # GameConfiguration.GetStartEra: hash of the start era type (capture: GAME_START_ERA = Types hash of
+        # ERA_ANCIENT); only reached with map option start = 1 / 3 (AssignStartingPlots __AddResourcesBalanced /
+        # __AddResourcesLegendary)
+        from gameinfo import type_hash
+
+        def start_era():
+            self.cfg_reads.setdefault("game:GetStartEra", self.start_era)
+            return type_hash(self.start_era)
+        reg("cfg_start_era", start_era)
         reg("has_capability", lambda c: gi.has_capability(c))
 
         def game_rand(mx, label=None):
@@ -794,6 +805,7 @@ class Session:
             "database": gi.path, "ruleset": gi.ruleset, "data_profile": self.data_profile,
             "databases": {"gameplay": env.db_info(gi.path), "configuration": env.db_info(_config_db())},
             "locations": env.current().describe(), "map_cfg": self.map_cfg, "map_cfg_source": self.map_cfg_source,
+            "map_options": self.map_options,
             "game_cfg": self.game_cfg, "cfg_reads": self.cfg_reads,
             "lenient_mode": self.lenient, "result": result, "rng_draws": len(self.rng.trace),
             "map_rng_calls": self.rng.map.calls, "game_rng_calls": self.rng.game.calls,
@@ -861,6 +873,9 @@ def main():
                     help="bulk rolling: write only grid.npz, startpos.npz, meta.json (no RNG trace, plots.json, PNG)")
     ap.add_argument("--post-mods", default="auto",
                     help="post-mapgen gameplay scripts (postpass.py): auto | none | key/GUID/Workshop id list")
+    ap.add_argument("--map-options", default=None,
+                    help="advanced-setup map options, MapConfiguration id=value list, e.g. "
+                         "\"sea_level=3,resources=3\" (default: the game's defaults for the script; NOTES section 19)")
     ap.add_argument("--mod-list", default=None,
                     help="enabled mods for --post-mods auto: capture dir, capture.json, Modding.log, JSON list "
                          "or comma list of ids (default: the capture dir of --players, else mods on disk)")
@@ -868,7 +883,12 @@ def main():
     a = ap.parse_args()
     env.apply_cli_args(a)
     from players import Setup
-    s = Session(a.script, a.size, a.seed, a.game_seed, a.ruleset, lenient=a.lenient,
+    import mapopts
+    try:
+        map_cfg = mapopts.parse_map_options(a.map_options) or None
+    except mapopts.OptionError as e:
+        ap.error(str(e))
+    s = Session(a.script, a.size, a.seed, a.game_seed, a.ruleset, map_cfg=map_cfg, lenient=a.lenient,
                 players=Setup.load(a.players), start_era=a.start_era, game_predraws=a.game_predraws,
                 city_state_defaults=a.city_state_defaults, post_mods=a.post_mods, mod_list=a.mod_list, players_path=a.players)
     res = s.run()

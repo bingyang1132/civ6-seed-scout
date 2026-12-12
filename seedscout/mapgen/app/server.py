@@ -34,9 +34,10 @@ import filterspec  # noqa: E402
 import gamedata  # noqa: E402
 import hidmeta  # noqa: E402
 import paths  # noqa: E402
+import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import validate  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -149,6 +150,12 @@ class App:
                 allv = gamedata.vanilla_map_scripts(f["game_dir"]["value"], cdb, loc)
                 scripts = [s for s in allv if s["supported"]]
                 unsupported = [{"file": s["file"], "zh": s["zh"], "reason": s["reason"]} for s in allv if not s["supported"]]
+            # advanced-setup map options per script, as the game's setup screen offers them (mapgen/mapopts.py)
+            try:
+                srcs = mapopts.load_sources(cdb, f["game_dir"]["value"], hid if prof == "hid" else "", prof)
+                scripts = [dict(s, options=mapopts.options_for(s["script"], loc_db=loc, sources=srcs)) for s in scripts]
+            except Exception:  # noqa: BLE001  (no options listed = defaults only, as before)
+                scripts = [dict(s, options=[]) for s in scripts]
             m = {"profile": prof, "profile_zh": detect.PROFILE_ZH[prof], "experimental": prof == "vanilla",
                  "scripts": scripts, "scripts_unsupported": unsupported,
                  "sizes": gamedata.map_sizes(cdb, prof),
@@ -303,7 +310,13 @@ class App:
             want = set(map(str, run_ids))
             runs = [r for r in runs if r["id"] in want]
         else:
-            runs = [r for r in runs if r.get("script") == req.get("script") and r.get("size") == req.get("size")]
+            # same script, size and advanced-setup options (non-default ones; {} = defaults, also every older run)
+            try:
+                want = mapopts.validate(req.get("map_options"), self.script_options(req.get("script")))
+            except mapopts.OptionError:
+                want = {}
+            runs = [r for r in runs if r.get("script") == req.get("script") and r.get("size") == req.get("size")
+                    and (r.get("map_options") or {}) == want]
         results, used, no_probe, bad = [], [], 0, 0
         for r in runs:
             try:
@@ -392,6 +405,10 @@ class App:
                 raise ValueError("%s 应在 %d–%d 之间" % (label, lo, hi))
             return x
 
+        try:
+            map_options = mapopts.validate(req.get("map_options"), scripts[script].get("options") or [])
+        except mapopts.OptionError as e:
+            raise ValueError(str(e))
         majors = rint(req.get("majors"), 2, 24, "文明数", sizes[size]["majors"])
         css = rint(req.get("city_states"), 0, 40, "城邦数", sizes[size]["city_states"])
         leaders = {l["leader"]: l for l in meta["leaders"]}
@@ -446,6 +463,11 @@ class App:
         sp = {"profile": prof, "experimental": prof == "vanilla",
               "script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
               "majors": majors, "city_states": css, "human": human,
+              # non-default advanced-setup options only ({} = the game's defaults); non-default runs are marked
+              # 未与实机对比 (no capture with these options has been compared yet)
+              "map_options": map_options,
+              "map_options_text": mapopts.describe(map_options, scripts[script].get("options")),
+              "options_unverified": bool(map_options),
               "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
               "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, None, list_names),
               "post_mods": post, "mod_list": mod_list,
@@ -472,7 +494,15 @@ class App:
             except (filterspec.SpecError, ValueError):
                 v["filter_text"] = "（条件与本机玩法数据库不符，无法显示）"
         v["fp_match"] = None if not (cur and it.get("fingerprint")) else cur == it["fingerprint"]
+        v["map_options_text"] = self.options_text(it["setup"])
         return v
+
+    def script_options(self, script):
+        return next((s.get("options") or [] for s in self.meta()["scripts"] if s["script"] == script), [])
+
+    def options_text(self, setup):
+        mo = (setup or {}).get("map_options") or {}
+        return mapopts.describe(mo, self.script_options(setup.get("script"))) if mo else ""
 
     def run_row(self, run_id, tag):
         """(run.json, row) of one result of a run (any engine)."""
@@ -497,6 +527,11 @@ class App:
             w.append("本机没有地图脚本 %s" % setup["script"])
         if setup.get("human") and setup["human"] not in {l["leader"] for l in meta["leaders"]}:
             w.append("本机没有领袖 %s" % setup["human"])
+        if setup.get("map_options") and setup["script"] in {s["script"] for s in meta["scripts"]}:
+            try:
+                mapopts.validate(setup["map_options"], self.script_options(setup["script"]))
+            except mapopts.OptionError as e:
+                w.append(str(e))
         pm = setup.get("post_mods") or "auto"
         if pm not in ("auto", "none"):
             ok = {m["key"] for m in env["info"].get("map_mods") or [] if m["supported"]}
@@ -514,6 +549,7 @@ class App:
         st["script_zh"] = st.get("script_zh") or sc.get(st["script"], "")
         st["size_zh"] = st.get("size_zh") or sz.get(st["size"], "")
         st["human_zh"] = st.get("human_zh") or (ld.get(st["human"], st["human"]) if st.get("human") else "随机")
+        st["map_options_text"] = self.options_text(st)
 
     def regenerate(self, it):
         """Start a one-map run (built-in engine) reproducing a favourite. -> run_id"""
@@ -523,7 +559,7 @@ class App:
             raise ValueError("无法重新生成：" + "；".join(bad))
         filt = it.get("filter") if isinstance(it.get("filter"), dict) else {}
         req = {"script": st["script"], "size": st["size"], "majors": st["majors"], "city_states": st["city_states"],
-               "human": st.get("human") or "", "workers": 1,
+               "human": st.get("human") or "", "workers": 1, "map_options": dict(st.get("map_options") or {}),
                "seeds": {"mode": "list", "pairs_text": "%d %d" % (st["map_seed"], st["game_seed"])},
                "filter": filt}
         try:

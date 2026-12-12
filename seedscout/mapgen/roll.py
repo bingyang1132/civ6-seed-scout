@@ -84,8 +84,12 @@ def size_type(s):
     return SIZES.get(s.lower(), s.upper() if s.upper().startswith("MAPSIZE_") else s)
 
 
-def game_key(script, size, human, m, g):
-    return f"{script}|{size}|{human or 'RANDOM'}|{int(m) & MASK}|{int(g) & MASK}"
+def game_key(script, size, human, m, g, map_options=None):
+    k = f"{script}|{size}|{human or 'RANDOM'}|{int(m) & MASK}|{int(g) & MASK}"
+    if map_options:          # non-default advanced-setup options only: keys of default runs are unchanged
+        import mapopts
+        k += "|" + mapopts.format_map_options(map_options)
+    return k
 
 
 def map_name(script, size, m, g):
@@ -130,6 +134,8 @@ def work(job):
     sys.path.insert(0, HERE)
     sys.path.insert(0, SCOUT)
     row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
+    if job.get("map_options"):
+        row["map_options"] = dict(job["map_options"])
     import session
     import analyze as A
     import filters
@@ -138,6 +144,8 @@ def work(job):
         kwargs["post_mods"] = job.get("post_mods", "auto")
     if job.get("mod_list"):
         kwargs["mod_list"] = job["mod_list"]
+    if job.get("map_options"):
+        kwargs["map_cfg"] = dict(job["map_options"])
     s = session.Session(job["script"], job["size"], job["map_seed"], job["game_seed"], **kwargs)
     res = s.run()
     t1 = time.time()
@@ -285,6 +293,8 @@ def run_job(job, timeout):
     except subprocess.TimeoutExpired:
         err = f"timeout after {timeout} s"
     row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
+    if job.get("map_options"):
+        row["map_options"] = dict(job["map_options"])
     row.update(status="error", error=err, total_s=round(time.time() - t0, 2), db=job.get("db"))
     return row
 
@@ -412,6 +422,9 @@ def main():
     ap.add_argument("--mod-list", default=None,
                     help="enabled mods for --post-mods auto (session.py --mod-list: JSON list of mod ids, "
                          "capture dir, Modding.log, comma list); default: mods on disk")
+    ap.add_argument("--map-options", default=None,
+                    help='advanced-setup map options passed to every map, e.g. "sea_level=3,resources=3" '
+                         "(session.py --map-options; default: the game's defaults)")
     ap.add_argument("--leader-values", default=None,
                     help="LEADER_VALUES source (default: setup/leader_values.auto: latest game log, else derived)")
     ap.add_argument("--no-snapshot", action="store_true",
@@ -433,6 +446,11 @@ def main():
     sys.path.insert(0, HERE)
     import players as PL
 
+    import mapopts
+    try:
+        map_options = mapopts.parse_map_options(a.map_options)
+    except mapopts.OptionError as e:
+        ap.error(str(e))
     spec = filters.load_spec(None if a.filter in (None, "", "none") else a.filter)
     player = a.player if a.player is not None else spec.get("player", 0)
     if a.key is not None:
@@ -473,7 +491,7 @@ def main():
         jobs, skipped = [], []
         seen = set()
         for m, g in pairs:
-            key = game_key(script, size, human, m, g)
+            key = game_key(script, size, human, m, g, map_options)
             if key in seen:
                 continue
             seen.add(key)
@@ -497,6 +515,7 @@ def main():
                 base["ocean_start_human"] = True
             jobs.append(dict(base, players=pl, spec=spec, keys=keys, player=player, out=os.path.abspath(a.out),
                              keep_all=a.keep_all, post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"],
+                             map_options=map_options,
                              _environ=environ))
         lock = threading.Lock()
         fout = open(res_path, "a", encoding="utf-8")
@@ -527,7 +546,8 @@ def main():
 
         print(f"{len(pairs)} games requested, {len(pairs) - len(jobs) - len(skipped)} already in {res_path}, "
               f"{len(skipped)} skipped, {len(jobs)} to generate on {a.workers} workers; "
-              f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}", flush=True)
+              f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}"
+              + (f", map options {mapopts.format_map_options(map_options)}" if map_options else ""), flush=True)
         for r in skipped:
             record(r)
         with ThreadPoolExecutor(a.workers) as ex:

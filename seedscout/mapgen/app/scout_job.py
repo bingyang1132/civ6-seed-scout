@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _setup(engine_dir):
     scout = os.path.join(engine_dir, "scout")
-    for p in (HERE, scout):
+    for p in (HERE, scout, engine_dir):
         if p not in sys.path:
             sys.path.insert(0, p)
 
@@ -70,6 +70,23 @@ def data_profile(map_dir):
         return None
 
 
+def map_options_text(map_dir):
+    """Chinese text of the non-default advanced-setup options recorded by session.py in meta.json ("" = defaults or
+    a map made before options existed)."""
+    try:
+        with open(os.path.join(map_dir, "meta.json"), encoding="utf-8") as f:
+            mo = json.load(f).get("map_options") or {}
+    except (OSError, ValueError):
+        return ""
+    if not mo or not isinstance(mo, dict):
+        return ""
+    try:
+        import mapopts
+        return mapopts.describe(mo)
+    except Exception:  # noqa: BLE001
+        return "，".join("%s=%s" % kv for kv in sorted(mo.items()))
+
+
 def report(map_dir, spec, outdir):
     import filters
     import report_html
@@ -77,7 +94,8 @@ def report(map_dir, spec, outdir):
     a = A.analyze(ctx, spec.get("player", 0), spec.get("key_city_states") or [])
     ev = filters.evaluate(a, spec)
     # maps generated from vanilla (non-HID) data are experimental: never compared plot by plot with the game
-    return report_html.write_report(ctx, a, outdir, filter_result=ev, experimental=data_profile(map_dir) == "vanilla")
+    return report_html.write_report(ctx, a, outdir, filter_result=ev, experimental=data_profile(map_dir) == "vanilla",
+                                    map_options_text=map_options_text(map_dir))
 
 
 def main(argv=None):

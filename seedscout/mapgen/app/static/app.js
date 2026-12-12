@@ -535,10 +535,41 @@ function seedModeUI() {
   const m = ($("input[name=seedmode]:checked") || {}).value;
   $$(".sm").forEach(tr => tr.classList.toggle("hidden", !tr.classList.contains("sm-" + m)));
 }
+// ---- advanced-setup map options (META.scripts[i].options, from the game's configuration data: mapgen/mapopts.py)
+// OPTS = {ConfigurationId: value} of the non-default choices; kept across script changes for ids the new script offers.
+let OPTS = {};
+const OPT_NOTE = "未与实机对比";
+function scriptOptions() { const s = (META.scripts || []).find(x => x.script === $("#r-script").value); return (s && s.options) || []; }
+function optsText(opts, list) {
+  return list.filter(o => opts[o.id] !== undefined && opts[o.id] !== o.default).map(o => {
+    const v = o.values.find(x => x.value === opts[o.id]); return `${o.zh}：${v ? v.zh : opts[o.id]}`; }).join("；");
+}
+function renderOpts(openIfChanged) {
+  const list = scriptOptions();
+  const ids = new Set(list.map(o => o.id));
+  for (const k of Object.keys(OPTS)) { const o = list.find(x => x.id === k); if (!ids.has(k) || !o || OPTS[k] === o.default) delete OPTS[k]; }
+  $("#r-opts").innerHTML = list.length ? list.map(o => {
+    const cur = OPTS[o.id] !== undefined ? OPTS[o.id] : o.default;
+    return `<tr class="${cur !== o.default ? "nondef" : ""}"><th>${esc(o.zh)}</th><td><select data-opt="${esc(o.id)}">` +
+      o.values.map(v => `<option value="${v.value}" ${v.value === cur ? "selected" : ""}>${esc(v.zh)}${v.value === o.default ? "（默认）" : ""}${v.random ? "（由地图种子决定）" : ""}</option>`).join("") +
+      `</select>${o.hint ? ` <span class="muted">${esc(o.hint)}</span>` : ""}</td></tr>`;
+  }).join("") : `<tr><td class="muted">这个地图脚本没有可调的高级设置（游戏里也没有）。</td></tr>`;
+  const t = optsText(OPTS, list);
+  $("#r-opts-sum").innerHTML = t ? `<span class="opttag">${OPT_NOTE}</span> 非默认：${esc(t)}` : "全部默认";
+  if (openIfChanged !== false) $("#r-opts-box").open = !!t;
+}
+$("#r-opts").addEventListener("change", e => {
+  const id = e.target.dataset.opt; if (!id) return;
+  const o = scriptOptions().find(x => x.id === id); const v = +e.target.value;
+  if (o && v !== o.default) OPTS[id] = v; else delete OPTS[id];
+  renderOpts(false);
+});
+$("#r-opts-reset").addEventListener("click", () => { OPTS = {}; renderOpts(false); });
+$("#r-script").addEventListener("change", () => renderOpts());
 function readRequest() {
   const mode = ($("input[name=seedmode]:checked") || {}).value || "random";
   return {script: $("#r-script").value, size: $("#r-size").value, majors: $("#r-majors").value, city_states: $("#r-cs").value,
-          human: LEADER, workers: $("#r-workers").value,
+          human: LEADER, workers: $("#r-workers").value, map_options: Object.assign({}, OPTS),
           seeds: {mode, count: $("#r-count").value, map_seed: $("#r-mapseed").value, pairs_text: $("#r-pairs").value},
           filter: readFilter()};
 }
@@ -548,6 +579,8 @@ function applyRequest(r) {
   if (r.size) $("#r-size").value = r.size;
   $("#r-majors").value = r.majors ?? ""; $("#r-cs").value = r.city_states ?? "";
   LEADER = r.human || "";
+  OPTS = Object.assign({}, r.map_options || {});
+  if (META) renderOpts();
   $("#r-workers").value = r.workers || (ENV ? ENV.workers : 2);
   const s = r.seeds || {};
   $$("input[name=seedmode]").forEach(x => x.checked = x.value === (s.mode || "random"));
@@ -606,7 +639,7 @@ const STATUS_ZH = {running: "运行中", done: "已完成", stopped: "已停止"
 async function loadRuns() {
   const j = await api("/api/runs");
   const sel = $("#run-sel");
-  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
+  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${r.map_options_text ? "[高级设置] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
     "<option value=''>（还没有批次）</option>";
   if (!CUR && j.runs.length) CUR = j.runs[0].id;
   if (CUR) sel.value = CUR;
@@ -634,7 +667,9 @@ async function pollRun(reset) {
   if (opt && opt.value === id) opt.textContent = opt.textContent.replace(/ · \d+\/\d+ · 通过 \d+ · [^·]+$/, ` · ${p.done}/${p.total} · 通过 ${p.passed} · ${STATUS_ZH[r.status] || r.status}`);
   $("#run-exp").innerHTML = r.experimental ? `<div class="profile exp"><b>原版模式（风云变幻，没有启用和而不同）</b><span class="exptag">${EXP_NOTE}</span>
     这一批图还没有和实机逐格对比过，可能和游戏里不一样，开局前请自己确认。</div>` : "";
-  $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}${r.experimental ? `<span class="exptag">原版·试验性</span>` : ""}</div>
+  $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}${r.experimental ? `<span class="exptag">原版·试验性</span>` : ""}${r.map_options_text ? `<span class="opttag">高级设置·${OPT_NOTE}</span>` : ""}</div>
+    ${r.map_options_text ? `<div class="profile exp"><b>高级设置（非默认）：${esc(r.map_options_text)}</b> <span class="opttag">${OPT_NOTE}</span>
+      开局时在游戏的“高级设置”里设成一样。默认设置已和实机逐格对比过，非默认设置还没有，地图可能和游戏里不同。</div>` : ""}
     <div class="muted">条件：${esc(r.filter_text || "-")}</div>`;
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;
@@ -828,7 +863,7 @@ function renderFavs() {
     return `<tr data-fid="${esc(f.id)}"><td><input type="checkbox" data-fsel="${esc(f.id)}" ${FAVSEL.has(f.id) ? "checked" : ""}></td>
       <td class="seed">${esc(s.map_seed)} / ${esc(s.game_seed)} <button class="copy" data-copy="${esc(pair)}">复制</button><br>
         <button class="sharebtn" data-share="${esc(f.share)}" title="${esc(f.share)}">复制分享码</button></td>
-      <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span></td>
+      <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span>${f.map_options_text ? `<br><span title="${OPT_NOTE}">高级设置：${esc(f.map_options_text)}</span> <span class="opttag">${OPT_NOTE}</span>` : ""}</td>
       <td>${esc(s.human_zh || (s.human ? s.human : "随机"))}${r.civ_zh ? `<br><span class="muted">${esc(r.civ_zh)}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</span>` : ""}</td>
       <td>${esc(MODS_ZH(s.post_mods))}</td>
       <td class="fm">${esc(favMetrics(r)) || '<span class="muted">（分享码导入，打开报告后可见）</span>'}${fp}${f.filter_text ? `<details><summary class="muted">当时的条件</summary>${esc(f.filter_text)}</details>` : ""}</td>

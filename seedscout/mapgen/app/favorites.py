@@ -23,6 +23,12 @@ so the setup does not depend on the saving machine's enabled-mod list.
 Share code: "SS1:" + base64url(compact JSON) with keys
     s script, z size, M majors, C city states, h human leader ("" = random), m map seed, g game seed,
     p post_mods, f DB fingerprint, k key city states (optional), n note (optional, <= 200 chars)
+A map made with non-default advanced-setup options (setup "map_options", e.g. {"sea_level": 3}) gets the prefix
+"SS2:" and the extra key o = {MapConfiguration id: value} (non-default values only); everything else is the same.
+All-default maps keep writing SS1 codes, byte for byte as before, so they still import into old versions.
+Compatibility: SS1 codes (old or new) import as "all defaults". Versions up to 0.3.0 reject an SS2 code with
+"分享码版本 SS2 不支持，请升级刷图器" (they accept only SS1 and reject unknown keys), so an old version never
+regenerates such a map silently with the default options.
 Everything imported (file or code) is validated strictly (types, lengths, patterns, ranges) and only ever used as
 data: a regenerated map goes through the same validated run-spec path as a normal request.
 """
@@ -36,6 +42,7 @@ import time
 
 FORMAT = "autociv-favorites"
 CODE_PREFIX = "SS1:"
+CODE_PREFIX_OPTIONS = "SS2:"      # SS1 + "o" (non-default map options)
 MAX_CODE = 3000
 MAX_ITEMS = 5000
 MAX_IMPORT = 1000
@@ -47,6 +54,8 @@ RX_CIV = re.compile(r"^CIVILIZATION_[A-Z0-9_]{1,80}$")
 RX_POST = re.compile(r"^(auto|none|[a-z0-9_]{1,40}(,[a-z0-9_]{1,40}){0,15})$")
 RX_FP = re.compile(r"^[0-9a-f]{6,64}$")
 RX_ID = re.compile(r"^[0-9a-f]{12}$")
+RX_OPT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$")
+MAX_OPTS = 16
 _lock = threading.Lock()
 
 
@@ -88,7 +97,8 @@ def now():
 
 def dedupe_key(setup):
     return (setup["script"], setup["size"], setup["majors"], setup["city_states"], setup.get("human") or "",
-            setup["map_seed"], setup["game_seed"], setup.get("post_mods") or "auto")
+            setup["map_seed"], setup["game_seed"], setup.get("post_mods") or "auto",
+            tuple(sorted((setup.get("map_options") or {}).items())))
 
 
 # ------------------------------------------------------------------ validation helpers
@@ -113,6 +123,21 @@ def _str(v, maxlen, what, rx=None, allow_empty=True):
     if v and rx is not None and not rx.match(v):
         raise FavError("%s 格式错误" % what)
     return v
+
+
+def clean_map_options(v):
+    """{MapConfiguration id: int} (non-default advanced-setup options; {} = the game's defaults). Shape only: whether
+    the script on this machine offers them is checked when the map is regenerated (server.check_setup)."""
+    if v in (None, "", {}):
+        return {}
+    if not isinstance(v, dict) or len(v) > MAX_OPTS:
+        raise FavError("高级设置格式错误")
+    out = {}
+    for k in sorted(v):
+        if not isinstance(k, str) or not RX_OPT.match(k):
+            raise FavError("高级设置格式错误")
+        out[k] = _int(v[k], -999, 999, "高级设置 %s" % k)
+    return out
 
 
 def clean_tags(tags):
@@ -151,6 +176,7 @@ def clean_setup(s):
     if not isinstance(k, list) or len(k) > 30:
         raise FavError("关键城邦格式错误")
     out["key_city_states"] = [_str(x, 100, "关键城邦", RX_CIV, False) for x in k]
+    out["map_options"] = clean_map_options(s.get("map_options"))
     return out
 
 
@@ -213,7 +239,8 @@ def item_from_run(run_meta, row, fingerprint):
              "size_zh": sp.get("size_zh") or "", "majors": sp.get("majors"), "city_states": sp.get("city_states"),
              "human": sp.get("human") or "", "human_zh": sp.get("human_zh") or "",
              "map_seed": row.get("map_seed"), "game_seed": row.get("game_seed"), "post_mods": post,
-             "key_city_states": list(((sp.get("filter") or {}).get("key_city_states")) or [])}
+             "key_city_states": list(((sp.get("filter") or {}).get("key_city_states")) or []),
+             "map_options": dict(sp.get("map_options") or {})}
     m = row.get("metrics") or {}
     res = {"civ_zh": row.get("civ_zh"), "leader_zh": row.get("leader_zh"), "score": row.get("score"),
            "status": row.get("status"), "fails": row.get("fails") or [],
@@ -243,14 +270,17 @@ def merge(items, new_items):
 # ------------------------------------------------------------------ export / import file
 def export_doc(items, fingerprint):
     keep = ("created", "note", "tags", "setup", "filter", "result", "fingerprint")
-    return {"format": FORMAT, "version": 1, "exported": now(), "fingerprint": fingerprint,
+    # version 2 only when an item carries non-default map options: versions up to 0.3.0 read version 1 only and
+    # would drop the options silently (their clean_setup ignores unknown keys), so they must refuse such a file
+    ver = 2 if any((i.get("setup") or {}).get("map_options") for i in items) else 1
+    return {"format": FORMAT, "version": ver, "exported": now(), "fingerprint": fingerprint,
             "items": [{k: i.get(k) for k in keep} for i in items]}
 
 
 def parse_export(doc):
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise FavError("不是刷图器导出的收藏文件")
-    if doc.get("version") != 1:
+    if doc.get("version") not in (1, 2):
         raise FavError("收藏文件版本 %r 不支持" % doc.get("version"))
     items = doc.get("items")
     if not isinstance(items, list) or len(items) > MAX_IMPORT:
@@ -269,8 +299,10 @@ def share_code(item):
         d["k"] = s["key_city_states"]
     if item.get("note"):
         d["n"] = item["note"][:200]
+    if s.get("map_options"):
+        d["o"] = {k: s["map_options"][k] for k in sorted(s["map_options"])}
     raw = json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return CODE_PREFIX + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return (CODE_PREFIX_OPTIONS if d.get("o") else CODE_PREFIX) + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def parse_code(code):
@@ -283,7 +315,7 @@ def parse_code(code):
     m = re.match(r"^SS(\d+):([A-Za-z0-9_\-]+)$", code)
     if not m:
         raise FavError("不是分享码（应以 SS1: 开头）")
-    if m.group(1) != "1":
+    if m.group(1) not in ("1", "2"):
         raise FavError("分享码版本 SS%s 不支持，请升级刷图器" % m.group(1))
     b = m.group(2)
     try:
@@ -291,11 +323,14 @@ def parse_code(code):
         d = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise FavError("分享码已损坏（无法解码）")
-    if not isinstance(d, dict) or set(d) - set("szMChmgpfkn"):
+    allowed = "szMChmgpfkn" + ("o" if m.group(1) == "2" else "")
+    if not isinstance(d, dict) or set(d) - set(allowed):
+        raise FavError("分享码内容错误")
+    if m.group(1) == "2" and not isinstance(d.get("o"), dict):
         raise FavError("分享码内容错误")
     setup = {"script": d.get("s"), "size": d.get("z"), "majors": d.get("M"), "city_states": d.get("C"),
              "human": d.get("h") or "", "map_seed": d.get("m"), "game_seed": d.get("g"), "post_mods": d.get("p"),
-             "key_city_states": d.get("k") or []}
+             "key_city_states": d.get("k") or [], "map_options": d.get("o") or {}}
     for k in ("majors", "city_states", "map_seed", "game_seed"):
         if isinstance(setup[k], bool) or not isinstance(setup[k], int):
             raise FavError("分享码内容错误")

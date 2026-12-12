@@ -27,6 +27,7 @@ ARG_RULES = {  # flag -> validator regex of its value (anything else in session_
     "--city-state-defaults": re.compile(r"^(hid|config_db)$"),
     "--game-predraws": re.compile(r"^\d{1,6}$"),
     "--post-mods": re.compile(r"^[A-Za-z0-9_,\-]{1,400}$"),
+    "--map-options": re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}=-?\d{1,3}(,[A-Za-z_][A-Za-z0-9_]{0,39}=-?\d{1,3}){0,15}$"),
 }
 
 

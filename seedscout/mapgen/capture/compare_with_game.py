@@ -200,6 +200,12 @@ def compare(game, run):
         cdiff.append(("grid", f"{W}x{H}", f"{gw[0]}x{gw[1]}"))
     if len(gp) != n:
         cdiff.append(("plot count", n, len(gp)))
+    # advanced-setup map options: the values the run used (meta map_cfg) must be the game's (MAPCFG.<id>)
+    for k in ("world_age", "temperature", "rainfall", "sea_level", "resources", "start"):
+        gv = ival(cfg.get(k)) if cfg.get(k) not in (None, "nil") else None
+        ov = (meta.get("map_cfg") or {}).get(k)
+        if gv is not None and ov is not None and int(ov) != gv:
+            cdiff.append(("map option " + k, ov, gv))
     if extra.get("script"):
         ours_s = os.path.basename(str(meta.get("script", "")).split(":")[-1]).lower()
         game_s = os.path.basename(str(extra["script"]).replace("\\", "/")).lower()

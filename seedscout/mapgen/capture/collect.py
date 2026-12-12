@@ -353,8 +353,13 @@ def collect(log, out_dir, force=False, quiet=False, copy_logs=True, accept_corru
         with open(os.path.join(dst, "raw.log"), "w", encoding="utf-8", newline="\n") as f:
             for b in used:
                 f.write("\n".join(b["raw"]) + "\n")
+        # advanced-setup map options the game used (MapDump MAPCFG.<id>); only non-default values are passed, so the
+        # command of an all-default capture is unchanged
+        mo = map_options_of(gp)
+        meta["map_options"] = mo
         cmd = (f"python session.py --script {meta['script_spec']} --size {meta['map_size_type']} "
                f"--seed {meta['map_seed']} --game-seed {meta['game_seed']} --players {os.path.join(dst, 'players.json')} "
+               + (f"--map-options {format_map_options(mo)} " if mo else "") +
                f"--out out\\cap_{name}")
         with open(os.path.join(dst, "session_cmd.txt"), "w", encoding="utf-8") as f:
             f.write(cmd + "\n")
@@ -386,12 +391,35 @@ def _lvd_text(v):
     return t
 
 
+# MapConfiguration ids MapDump records (MAPCFG.<id>) that are advanced-setup map options, with the single-player
+# default every script uses (mapgen/mapopts.py STANDARD_KEYS / STANDARD_DEFAULT; kept here so collect.py stays
+# standalone)
+MAP_OPTION_KEYS = ("world_age", "temperature", "rainfall", "sea_level", "resources", "start")
+MAP_OPTION_DEFAULT = 2
+
+
+def map_options_of(gp):
+    """{id: value} of the captured map options that differ from the default (numbers only)."""
+    out = {}
+    for k in MAP_OPTION_KEYS:
+        e = (gp.get("kv") or {}).get("MAPCFG." + k) or {}
+        v = e.get("value")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer() and int(v) != MAP_OPTION_DEFAULT:
+            out[k] = int(v)
+    return out
+
+
+def format_map_options(mo):
+    return ",".join("%s=%d" % (k, mo[k]) for k in sorted(mo))
+
+
 def summary_text(cap, players):
     m, g, u, d = cap["meta"], cap["gameplay"], cap["ui"], cap["derived"]
     L = [f"session {m['sid']}  script {m['script']}  size {m['map_size_type']}  grid {m['grid']}",
          f"map seed {m['map_seed']}  game seed {m['game_seed']}  turn {m['turn']} (start {m['start_turn']})  "
          f"dumped at {m['when']} from {m['map_source_ctx']}",
          f"blocks used {m['blocks_used']}  seen {[(b['blk'], b['ctx'], b['status']) for b in m['blocks_seen']]}",
+         "map options (non-default): " + (format_map_options(m["map_options"]) if m.get("map_options") else "none"),
          "load digest vs dump: " + _lvd_text(m.get("load_vs_dump")),
          f"majors {len(players['majors'])}  minors {len(players['minors'])}  barbarians {players['barbarians']}",
          f"fertility available: {g.get('fert_available')}   natural wonders: {len(d['natural_wonders'])}   "

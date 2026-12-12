@@ -61,6 +61,11 @@
         <tr><th>我的领袖</th><td><input id="r-leader-q" placeholder="搜索领袖或文明（留空 = 随机）" autocomplete="off">
           <select id="r-leader" size="6"></select><div class="muted" id="r-leader-cur"></div></td></tr>
       </table>
+      <details id="r-opts-box" class="optsbox"><summary><b>高级设置</b> <span id="r-opts-sum" class="muted"></span></summary>
+        <p class="muted">和游戏“高级设置”里这个地图脚本的选项一样（名称取自游戏文本）。这一批的每张图都按这里生成；开局时在游戏里设成相同的值。
+          “随机”由地图脚本按地图种子决定，离线结果与游戏相同的前提和其他设置一样。</p>
+        <table class="form" id="r-opts"></table>
+        <p><button id="r-opts-reset" type="button">全部恢复默认</button></p></details>
     </div>
     <div class="card">
       <h3>种子</h3>
@@ -84,7 +89,7 @@
       <select id="rule-tpl"><option value="">添加常用条件…</option></select>
       <button id="rule-copy" title="把当前条件复制成一行条件码（SR1:…），发给别人">复制条件</button>
       <button id="rule-paste" title="粘贴别人发来的条件码">粘贴条件</button>
-      <button id="rule-trial" title="用以往批次里同脚本、同尺寸的地图重新判断当前条件，不用重新生成">试算</button>
+      <button id="rule-trial" title="用以往批次里同脚本、同尺寸、同高级设置的地图重新判断当前条件，不用重新生成">试算</button>
       <button id="rule-clear">清空</button> <span id="rule-msg"></span></div>
     <div id="rule-paste-box" class="hidden"><textarea id="rule-code" rows="2" placeholder="粘贴条件码（SR1:…）"></textarea><br>
       <button id="rule-code-import" class="primary">导入条件（替换当前条件）</button></div>
@@ -131,9 +136,9 @@
     原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、种子、模组适配）重新生成同一张图。</p>
   <div class="card sharebox">
     <h3>分享码</h3>
-    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
+    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
       <b>前提：对方的模组组合（和而不同版本、其他模组）和游戏版本要和你相同</b>，否则地图会不一样；分享码里带有玩法数据库指纹，不同时导入会提醒。</p>
-    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:…），可以一行一个"></textarea><br>
+    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… 或 SS2:…），可以一行一个"></textarea><br>
     <button id="fav-code-import" class="primary">导入分享码</button>
   </div>
   <p>搜索：<input id="fav-q" placeholder="备注、标签、领袖、种子…" autocomplete="off">

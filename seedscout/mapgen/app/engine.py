@@ -75,6 +75,19 @@ def make_seed_pairs(seeds, rnd=None):
     raise ValueError(mode)
 
 
+def map_options_arg(opts):
+    """{"sea_level": 3} -> "sea_level=3" for session.py / roll.py --map-options. The spec's options were checked by
+    server.build_run_spec (mapopts.validate); this re-checks the shape so nothing else reaches a command line."""
+    out = []
+    for k in sorted(opts):
+        v = opts[k]
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$", str(k)) or isinstance(v, bool) or not isinstance(v, int) \
+                or not -999 <= v <= 999:
+            raise EngineError("高级设置格式错误")
+        out.append("%s=%d" % (k, v))
+    return ",".join(out)
+
+
 def _read_jsonl(path):
     rows = []
     try:
@@ -316,6 +329,7 @@ class LocalEngine:
                 "size_zh": sp.get("size_zh"), "post_mods": sp.get("post_mods"), "workers": sp.get("workers"),
                 "human": sp.get("human"), "human_zh": sp.get("human_zh"), "filter_text": sp.get("filter_text"),
                 "profile": sp.get("profile") or "hid", "experimental": bool(sp.get("experimental")),
+                "map_options": sp.get("map_options") or {}, "map_options_text": sp.get("map_options_text") or "",
                 "progress": prog}
 
     def _set_state(self, d, status, **kw):
@@ -408,6 +422,8 @@ class LocalEngine:
                        "--post-mods", sp.get("post_mods") or "auto"]
                 if sp.get("mod_list") is not None:     # every post-mods mode (postpass.py: HID enabled or not)
                     cmd += ["--mod-list", os.path.join(r.dir, "mod_list.json")]
+                if sp.get("map_options"):              # non-default advanced-setup options (validated ints)
+                    cmd += ["--map-options", map_options_arg(sp["map_options"])]
                 rc, out = self._run_cmd(r, cmd, log, 1800)
                 if r.stop_flag.is_set():
                     return
@@ -491,6 +507,8 @@ class RollEngine(LocalEngine):
         if spec.get("mod_list") is not None:
             _write_json(os.path.join(d, "mod_list.json"), spec["mod_list"])
             cmd += ["--mod-list", os.path.join(d, "mod_list.json")]
+        if spec.get("map_options"):
+            cmd += ["--map-options", map_options_arg(spec["map_options"])]
         total = len(pairs) if pairs is not None else sd["count"]
         meta = {"id": run_id, "engine": self.name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "spec": spec,
                 "pairs": pairs if pairs is not None else [None] * total, "cmd": cmd}

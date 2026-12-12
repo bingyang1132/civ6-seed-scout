@@ -262,6 +262,7 @@ MapConfiguration = setmetatable({}, trap("MapConfiguration", "."))
 function MapConfiguration.GetValue(k) return N.cfg_map(k) end
 GameConfiguration = setmetatable({}, trap("GameConfiguration", "."))
 function GameConfiguration.GetValue(k) return N.cfg_game(k) end
+function GameConfiguration.GetStartEra() return N.cfg_start_era() end
 GameCapabilities = setmetatable({}, trap("GameCapabilities", "."))
 function GameCapabilities.HasCapability(c) return N.has_capability(c) end
 Game = setmetatable({}, trap("Game", "."))

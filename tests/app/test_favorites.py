@@ -75,7 +75,7 @@ class StoreTest(unittest.TestCase):
 
     def test_import_validation(self):
         doc = fav.export_doc([sample()], None)
-        for bad in ({"format": "x"}, dict(doc, version=2), dict(doc, items="x"), dict(doc, items=[{"setup": {}}]),
+        for bad in ({"format": "x"}, dict(doc, version=3), dict(doc, items="x"), dict(doc, items=[{"setup": {}}]),
                     dict(doc, items=[dict(doc["items"][0], tags=["x" * 31])]),
                     dict(doc, items=[dict(doc["items"][0], note=123)]),
                     dict(doc, items=[dict(doc["items"][0], result={"a": [[[[[[[[[[[[1]]]]]]]]]]]]})])):

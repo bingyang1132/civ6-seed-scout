@@ -144,3 +144,7 @@ table.stats td:nth-child(2) { max-width: 560px; }
 /* the results table stays inside the card; when it is wider than the card it scrolls horizontally here */
 #rows-wrap { max-width: 100%; overflow-x: auto; }
 td, th { padding: 4px 8px; }
+.optsbox { margin-top: 8px; border-top: 1px solid #e3ddd0; padding-top: 6px; }
+.optsbox summary { cursor: pointer; }
+.optsbox .nondef { background: #fff3c4; }
+.opttag { background: #b5651d; color: #fff; border-radius: 3px; padding: 0 5px; font-size: 13px; font-weight: bold; margin-left: 4px; }

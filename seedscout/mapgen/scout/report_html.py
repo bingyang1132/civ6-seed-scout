@@ -166,8 +166,14 @@ EXPERIMENTAL_NOTE = ("试验性（未与实机逐格对比）：这张图按原�
                      "实际地图逐格对比过，地形、资源、出生点都可能和实机不同，开局前请自己确认。")
 
 
-def write_report(ctx, a, outdir, filter_result=None, experimental=False):
-    """experimental: maps from the vanilla (non-HID) data profile get a banner (EXPERIMENTAL_NOTE)."""
+OPTIONS_NOTE = ("未与实机对比：非默认高级设置生成的地图还没有和游戏里的实际地图逐格对比过（默认设置已对比），"
+                "可能和实机不同，开局前请自己确认。")
+
+
+def write_report(ctx, a, outdir, filter_result=None, experimental=False, map_options_text=""):
+    """experimental: maps from the vanilla (non-HID) data profile get a banner (EXPERIMENTAL_NOTE).
+    map_options_text: the map's non-default advanced-setup options in Chinese ("" = all defaults); shown with
+    OPTIONS_NOTE so the player sets the same values in the game."""
     os.makedirs(outdir, exist_ok=True)
     rp = render_png.render_rings(ctx, a, os.path.join(outdir, "scout_rings.png"))
     tp = render_png.render_thumbnail(ctx, a, os.path.join(outdir, "scout_map.png"))
@@ -192,6 +198,9 @@ pre{font-family:"Microsoft YaHei UI",monospace;font-size:14.5px;line-height:1.15
 </style></head><body>""" % (_e(m["map_seed"]), _e(m["game_seed"])))
     if experimental:
         P.append('<div class="exp">%s</div>' % _e(EXPERIMENTAL_NOTE))
+    if map_options_text:
+        P.append('<div class="exp">高级设置（非默认，开局时在游戏的“高级设置”里设成一样）：%s<br>%s</div>'
+                 % (_e(map_options_text), _e(OPTIONS_NOTE)))
     P.append("<div class=hdr><h1>刷图报告：%s（%s） · %s</h1>" % (_e(s["civ_zh"]), _e(s["leader_zh"]), _e(m["script"])))
     P.append('<div class="seeds">地图种子<b>%s</b> 游戏种子<b>%s</b> 地图 %s · 尺寸 %s（%dx%d）</div>' % (
         _e(m["map_seed"]), _e(m["game_seed"]), _e(m["script"]), _e(m["map_size_zh"]), m["W"], m["H"]))
