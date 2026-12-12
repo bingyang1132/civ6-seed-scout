@@ -30,6 +30,7 @@ function showTab(name) {
   $("#subtabs").classList.toggle("hidden", !inSet);
   $$("#subtabs a").forEach(a => a.classList.toggle("active", a.dataset.tab === name));
   $$(".tab").forEach(s => s.classList.toggle("hidden", s.id !== "tab-" + name));
+  document.body.classList.toggle("wide", name === "runs");   // wider card for the results table (app.css)
   if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   if (name === "runs") loadRuns();
   if (name === "val") loadCaptures();
@@ -69,8 +70,20 @@ async function loadEnv(refresh) {
 // three states: ok (✔ green), error (✘ red: a real problem), info (○ blue: optional / informational, not a problem)
 const chkLevel = c => c.level === "info" ? "info" : (c.level === "error" || (!c.level && !c.ok)) ? "bad" : "ok";
 const stateSpan = (lvl, text) => `<span class="st ${lvl}">${esc(text)}</span>`;
+// data profile banner (hid / vanilla); vanilla is experimental (never compared plot by plot with the game)
+const EXP_NOTE = "试验性（未与实机逐格对比）";
+function profileHtml(i, where) {
+  if (!i || !i.profile) return "";
+  const exp = i.profile === "vanilla";
+  const data = i.profile_data || {};
+  const dataTxt = data.ok === false ? `<span class="st bad">没有可用的${esc(i.profile_zh)}数据，现在不能刷图（见下面的提醒）</span>` : "";
+  return `<div class="profile${exp ? " exp" : ""}"><b>数据模式：${esc(i.profile_zh)}</b>${exp ? `<span class="exptag">${EXP_NOTE}</span>` : ""}
+    <span class="muted">${esc(i.profile_reason || "")}。按游戏模组管理器里当前选中的模组组自动选择${where === "env" ? "（启用和而不同 → 和而不同模式；没有安装或没有启用 → 原版模式）" : ""}。</span>
+    ${exp ? `<br>原版模式用游戏自带的风云变幻地图脚本和原版文明、城邦；生成的图还没有和实机逐格对比过，可能和游戏里不一样。` : ""} ${dataTxt}</div>`;
+}
 function renderEnv(j) {
   const e = j.env, f = e.fields;
+  $("#env-profile").innerHTML = profileHtml(e.info, "env");
   $("#env-warn").innerHTML = e.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join("");
   const rows = Object.keys(f).map(k => {
     const x = f[k];
@@ -78,7 +91,7 @@ function renderEnv(j) {
     const manual = x.source === "manual" ? x.value : "";
     return `<tr><th>${esc(x.label)}</th><td>
       <input class="path" data-field="${esc(k)}" value="${esc(manual)}" placeholder="${esc(x.auto ? "自动：" + x.auto : (k === "runs_dir" ? "自动：" + x.value : "未检测到，请手动填写"))}">
-      <div>${x.source === "manual" ? '<span class="muted">手动</span> ' : (x.source === "auto" ? '<span class="muted">自动</span> ' : (x.source === "saved" ? '<span class="muted">已保存的和而不同数据</span> ' : ""))}${checks}</div></td></tr>`;
+      <div>${x.source === "manual" ? '<span class="muted">手动</span> ' : (x.source === "auto" ? '<span class="muted">自动</span> ' : (x.source === "saved" ? `<span class="muted">已保存的${esc(e.info.profile_zh || "和而不同")}数据</span> ` : ""))}${checks}</div></td></tr>`;
   });
   $("#env-fields").innerHTML = rows.join("");
   const i = e.info, db = i.databases || {};
@@ -88,22 +101,37 @@ function renderEnv(j) {
     ["玩法数据库时间", dbrow("gameplay_db"), 1], ["配置数据库时间", dbrow("config_db"), 1],
     ["Mods.sqlite 时间", i.mods_sqlite_mtime || "-"],
     ["当前模组组", i.enabled_group ? `${i.enabled_group}（启用 ${i.enabled_mod_count} 个）` : "未知"],
+    ["数据模式", (i.profile_zh || "-") + (i.profile === "vanilla" ? "，" + EXP_NOTE : "")],
     ["刷图引擎", j.engine.title], ["roll.py", j.engine.roll_status || "-"],
   ].map(r => `<tr><th>${esc(r[0])}</th><td>${r[2] ? r[1] : esc(r[1])}</td></tr>`).join("");
   $("#env-hid").innerHTML = "<tr><th>文件夹</th><th>版本</th><th>启用</th></tr>" + (i.hid || []).map(h =>
     `<tr><td>${esc(h.folder)}${h.main ? "" : ' <span class="muted">（可选子模组）</span>'}</td><td>${esc(h.version || "-")}</td><td>${
       h.enabled == null ? stateSpan("info", "未知（没有 Mods.sqlite）") : h.enabled ? stateSpan("ok", "已启用") :
-      h.main ? stateSpan("bad", "未启用") : stateSpan("info", "未启用（可选）")}</td></tr>`).join("") +
-    ((i.hid || []).some(h => h.main) ? "" : `<tr><td colspan="3">${stateSpan("bad", "本地 Mods 目录和创意工坊目录里都没有找到和而不同")}</td></tr>`);
+      h.main ? stateSpan(i.profile === "vanilla" ? "info" : "bad", i.profile === "vanilla" ? "未启用（按原版模式刷图）" : "未启用") : stateSpan("info", "未启用（可选）")}</td></tr>`).join("") +
+    ((i.hid || []).some(h => h.main) ? "" : `<tr><td colspan="3">${stateSpan("info", "本地 Mods 目录和创意工坊目录里都没有找到和而不同（按原版模式刷图）")}</td></tr>`);
   $("#env-builtin").innerHTML = "<tr><th>文件</th><th>变量</th><th>值</th><th>存在</th></tr>" + (i.engine_builtin || []).map(b =>
     `<tr><td>${esc(b.file)}</td><td>${esc(b.name)}</td><td>${esc(b.value)}</td><td>${b.exists ? stateSpan("ok", "存在") : stateSpan("bad", "不存在")}</td></tr>`).join("");
   $("#engine-sel").value = j.engine.choice || "local";
   $("#engine-sel").querySelector("option[value=roll]").disabled = !j.engine.roll_ok;
   $("#engine-status").textContent = "当前：" + j.engine.title + "。roll.py：" + (j.engine.roll_status || "-");
   const bad = ["game_dir", "mods_dir", "gameplay_db", "engine_dir", "python_exe"].filter(k => !f[k].ok);
-  $("#envbadge").innerHTML = bad.length ? `<span class="bad">环境未就绪：${bad.length} 项</span>` :
-    (e.warnings.length ? `<span class="warnc">环境可用，有 ${e.warnings.length} 条提醒</span>` : '<span class="ok">环境就绪</span>');
+  // with reminders or problems the summary is a control that opens 设置 → 环境检测 at the reminders
+  const link = (cls, text) => `<a class="envlink ${cls}" role="button" tabindex="0" title="点击查看：设置 → 环境检测">${esc(text)}</a>`;
+  $("#envbadge").innerHTML = bad.length ? link("bad", `环境未就绪：${bad.length} 项`) :
+    (e.warnings.length ? link("warnc", `环境可用，有 ${e.warnings.length} 条提醒`) : '<span class="ok">环境就绪</span>');
 }
+function showEnvWarnings() {
+  showTab("env");
+  const w = $("#env-warn");
+  const target = w.children.length ? w : ($("#env-fields .chk.bad") || $("#env-profile"));
+  const top = target.getBoundingClientRect().top + window.scrollY - $("header.top").offsetHeight - 14;
+  window.scrollTo({top: Math.max(0, top), behavior: "smooth"});
+  w.classList.remove("flash"); void w.offsetWidth; w.classList.add("flash");
+}
+$("#envbadge").addEventListener("click", ev => { if (ev.target.closest(".envlink")) showEnvWarnings(); });
+$("#envbadge").addEventListener("keydown", ev => {
+  if ((ev.key === "Enter" || ev.key === " ") && ev.target.closest(".envlink")) { ev.preventDefault(); showEnvWarnings(); }
+});
 $("#env-save").addEventListener("click", async () => {
   const p = {};
   $$("#env-fields input[data-field]").forEach(i => p[i.dataset.field] = i.value.trim());
@@ -142,7 +170,13 @@ $("#mods-save").addEventListener("click", async () => {
 let META = null, LEADER = "", KEYCS = [];
 async function loadMeta() {
   META = await api("/api/meta");
-  $("#r-script").innerHTML = META.scripts.map(s => `<option value="${esc(s.script)}">${esc(s.zh)}（${esc(s.file)}）</option>`).join("");
+  const exp = !!META.experimental;
+  $("#req-profile").innerHTML = profileHtml({profile: META.profile, profile_zh: META.profile_zh,
+    profile_reason: ENV && ENV.env.info.profile_reason, profile_data: ENV && ENV.env.info.profile_data}, "req");
+  $("#r-script").innerHTML = META.scripts.map(s => `<option value="${esc(s.script)}">${esc(s.zh)}（${esc(s.file)}）</option>`).join("") +
+    (META.scripts_unsupported || []).map(s => `<option disabled title="${esc(s.reason)}">${esc(s.zh)}（${esc(s.file)}）— 不支持</option>`).join("");
+  $("#r-script-note").textContent = (META.scripts_unsupported || []).map(s => `${s.zh}：${s.reason}`).join("；");
+  $("#r-cs-hint").textContent = "默认随尺寸：" + META.sizes.map(s => s.city_states).join("/") + (exp ? "（游戏自带默认）" : "（和而不同默认）");
   $("#r-size").innerHTML = META.sizes.map(s => `<option value="${esc(s.type)}">${esc(s.zh)}</option>`).join("");
   $("#r-cpu").textContent = "本机 " + META.cpu_count + " 个逻辑核心；每张图一个进程";
   renderTemplates();
@@ -572,7 +606,7 @@ const STATUS_ZH = {running: "运行中", done: "已完成", stopped: "已停止"
 async function loadRuns() {
   const j = await api("/api/runs");
   const sel = $("#run-sel");
-  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
+  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
     "<option value=''>（还没有批次）</option>";
   if (!CUR && j.runs.length) CUR = j.runs[0].id;
   if (CUR) sel.value = CUR;
@@ -598,7 +632,9 @@ async function pollRun(reset) {
   const p = j.progress, r = j.run;
   const opt = $("#run-sel").selectedOptions[0];   // keep the picker label in step with the live progress
   if (opt && opt.value === id) opt.textContent = opt.textContent.replace(/ · \d+\/\d+ · 通过 \d+ · [^·]+$/, ` · ${p.done}/${p.total} · 通过 ${p.passed} · ${STATUS_ZH[r.status] || r.status}`);
-  $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}</div>
+  $("#run-exp").innerHTML = r.experimental ? `<div class="profile exp"><b>原版模式（风云变幻，没有启用和而不同）</b><span class="exptag">${EXP_NOTE}</span>
+    这一批图还没有和实机逐格对比过，可能和游戏里不一样，开局前请自己确认。</div>` : "";
+  $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}${r.experimental ? `<span class="exptag">原版·试验性</span>` : ""}</div>
     <div class="muted">条件：${esc(r.filter_text || "-")}</div>`;
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;

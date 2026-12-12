@@ -1,7 +1,9 @@
 """Environment detection (read-only). Every function takes explicit roots so tests can use fake trees.
 
 detect_all(overrides) -> {"fields": {name: field}, "info": {...}, "warnings": [...]}
-  field = {"value": path, "source": "auto"|"manual"|"none", "ok": bool, "checks": [{"label", "ok"}], "note"}
+  field = {"value": path, "source": "auto"|"manual"|"saved"|"none", "ok": bool, "checks": [{"label", "ok"}], "note"}
+  info["profile"] = "hid" | "vanilla" (choose_profile: HID enabled in the game's selected mod group -> hid), with
+  info["profile_data"]["ok"] = the effective gameplay DB serves that profile (classify_db).
 """
 import glob
 import json
@@ -105,8 +107,14 @@ def check_gameplay_db(p):
     if c[0]["ok"]:
         t = _sqlite_tables(p)
         c.append(_check("Civilizations / Leaders 表", {"Civilizations", "Leaders", "Terrains"} <= t))
-        c.append(_check("含和而不同（HD_ 表）", any(x.startswith("HD_") for x in t), True,
-                        "不含和而不同数据（HD_ 表）：最近一局没有启用和而不同，和而不同专属的统计会隐藏"))
+        kind = classify_db(p)
+        if kind == "hid":
+            c.append(_check("含和而不同（HD_ 表）", True))
+        elif kind == "vanilla":
+            c.append(_check("风云变幻原版数据（不含和而不同）", True))
+        else:
+            c.append(_check("", False, True, "既不是和而不同也不是风云变幻的一局（多半是游戏停在主菜单时写的基础数据），"
+                                             "不能用来刷图"))
     return c
 
 
@@ -115,9 +123,67 @@ def has_hid(p):
     return bool(p) and os.path.isfile(p) and any(x.startswith("HD_") for x in _sqlite_tables(p))
 
 
-def saved_hid_dbs(home):
-    """Newest DB snapshot in <home>/db_snapshots whose gameplay DB contains HID.
-    -> {"gameplay_db", "config_db", "created", "source_mtime"} or None."""
+# Gathering Storm ruleset marker of a gameplay DB. The game rewrites Cache\DebugGameplay.sqlite with the ruleset of
+# what it loads: at the main menu a small base-game DB (RULESET_STANDARD: 18 full civs, Features without volcanoes,
+# no Leaders_XP2 / Maps_XP2 tables, although the base schema already has Civics_XP2 / Technologies_XP2), after a
+# game is started the ruleset of that game. Only the Expansion2 ruleset loads Expansion2_GameCapabilities.xml
+# (CAPABILITY_WORLD_CLIMATE) and the Expansion2 schema (Leaders_XP2 with OceanStart, Maps_XP2), so all three
+# together mark a Gathering Storm game; a Rise and Fall game has neither.
+GS_TABLES = ("Leaders_XP2", "Maps_XP2", "GameCapabilities")
+GS_CAPABILITY = "CAPABILITY_WORLD_CLIMATE"
+PROFILES = ("hid", "vanilla")
+PROFILE_ZH = {"hid": "和而不同", "vanilla": "原版（风云变幻，试验性）"}
+
+
+def is_gs_ruleset(p):
+    """True when this gameplay DB holds a Gathering Storm (Expansion2 ruleset) game, see GS_TABLES."""
+    if not p or not os.path.isfile(p) or not set(GS_TABLES) <= _sqlite_tables(p):
+        return False
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+        try:
+            return con.execute("select 1 from GameCapabilities where GameCapability=?", (GS_CAPABILITY,)).fetchone() is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+
+
+def classify_db(p):
+    """Data profile a gameplay DB can serve: "hid" (HD_ tables), "vanilla" (Gathering Storm ruleset without HD_
+    tables), "base" (any other ruleset, e.g. the main-menu base-game DB) or "" (missing / unreadable)."""
+    if not p or not os.path.isfile(p):
+        return ""
+    t = _sqlite_tables(p)
+    if not t:
+        return ""
+    if any(x.startswith("HD_") for x in t):
+        return "hid"
+    return "vanilla" if is_gs_ruleset(p) else "base"
+
+
+def has_vanilla(p):
+    """True when this gameplay DB is usable for the vanilla profile (Gathering Storm, no Harmony in Diversity)."""
+    return classify_db(p) == "vanilla"
+
+
+def choose_profile(hid_dir, enabled, hid_items=None):
+    """Data profile from the game's mod manager state -> (profile, reason).
+    hid: HID found on disk and enabled in the selected mod group (or the mod manager state is unknown: no
+    Mods.sqlite; the old behaviour); vanilla: HID not installed, or installed but not enabled."""
+    if not hid_dir:
+        return "vanilla", "没有找到和而不同（本地 Mods 和创意工坊里都没有）"
+    if enabled is None:
+        return "hid", "找到了和而不同，但读不到游戏的模组管理器状态（Mods.sqlite），按启用处理"
+    main_on = any(h.get("main") and h.get("enabled") for h in hid_items or [])
+    if main_on:
+        return "hid", "和而不同在当前模组组（%s）里已启用" % enabled.get("group")
+    return "vanilla", "和而不同在当前模组组（%s）里没有启用" % enabled.get("group")
+
+
+def saved_dbs(home, kind):
+    """Newest DB snapshot in <home>/db_snapshots whose gameplay DB serves the profile `kind` ("hid" / "vanilla",
+    classify_db). -> {"gameplay_db", "config_db", "created", "source_mtime", "kind"} or None."""
     best = None
     for side in glob.glob(os.path.join(home or "", "db_snapshots", "*", "snapshot.json")):
         d = os.path.dirname(side)
@@ -130,18 +196,35 @@ def saved_hid_dbs(home):
         except (OSError, ValueError):
             continue
         created = str(j.get("created") or "")
-        if (best is None or created > best["created"]) and has_hid(g):
-            best = {"gameplay_db": g, "config_db": c, "created": created,
+        if (best is None or created > best["created"]) and classify_db(g) == kind:
+            best = {"gameplay_db": g, "config_db": c, "created": created, "kind": kind,
                     "source_mtime": ((j.get("sources") or {}).get("gameplay_db") or {}).get("mtime")}
     return best
+
+
+def saved_hid_dbs(home):
+    """Newest DB snapshot in <home>/db_snapshots whose gameplay DB contains HID (see saved_dbs)."""
+    return saved_dbs(home, "hid")
+
+
+def saved_vanilla_dbs(home):
+    """Newest DB snapshot in <home>/db_snapshots holding a Gathering Storm game without HID (see saved_dbs)."""
+    return saved_dbs(home, "vanilla")
 
 
 _REMEMBERED = {}
 
 
+def remember_dbs(gameplay_db, config_db, home):
+    """Keep a copy of the live cache DBs while they hold a usable game (HID or vanilla Gathering Storm, the caller
+    checks): the game overwrites them with base-game data as soon as it is started again (main menu), and the
+    roller then falls back to this copy (saved_dbs). Once per (file, mtime); files younger than 20 s are left for
+    the next call (the game may still be writing)."""
+    return remember_hid_dbs(gameplay_db, config_db, home)
+
+
 def remember_hid_dbs(gameplay_db, config_db, home):
-    """Keep a copy of the live cache DBs while they hold an HID game: the game overwrites them with base-game
-    data as soon as it is started again (main menu), and the roller then falls back to this copy.
+    """Keep a copy of the live cache DBs (old name of remember_dbs; the copy is the same for both profiles).
     Once per (file, mtime); files younger than 20 s are left for the next call (the game may still be writing)."""
     try:
         st = os.stat(gameplay_db)
@@ -296,6 +379,7 @@ def hid_related(mods_dir, enabled, hid_dir=""):
     with enabled state when known."""
     out = []
     en_paths = {os.path.normcase(os.path.dirname(os.path.normpath(m["path"] or ""))) for m in (enabled or {}).get("mods", [])}
+    en_ids = {m["id"] for m in (enabled or {}).get("mods", [])}
     main = os.path.normcase(os.path.normpath(hid_dir)) if hid_dir else ""
     cands = [hid_dir] if hid_dir else []
     if mods_dir and os.path.isdir(mods_dir):
@@ -317,7 +401,11 @@ def hid_related(mods_dir, enabled, hid_dir=""):
                 pass
         out.append({"folder": n, "modinfo": bool(mi), "version": ver, "path": d,
                     "main": bool(main) and os.path.normcase(os.path.normpath(d)) == main,
-                    "enabled": None if enabled is None else os.path.normcase(os.path.normpath(d)) in en_paths})
+                    "enabled": None if enabled is None else (os.path.normcase(os.path.normpath(d)) in en_paths or
+                                                              # the main mod also by its mod id: the scanned path of a
+                                                              # Workshop item may be spelled differently
+                                                              (bool(main) and os.path.normcase(os.path.normpath(d)) == main
+                                                               and HID_GUID in en_ids))})
     return out
 
 
@@ -367,20 +455,32 @@ def _fmt(t):
 def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     auto, info = auto_paths(engine_dir_default, **auto_kw)
     eff = resolve(cfg_paths, auto, home)
-    # HID is the default data set: the live cache DB is used while it holds an HID game (and a copy is kept);
-    # otherwise (game sitting in the main menu, or the last game was played without HID) the newest kept copy
-    # is used. A manually set path is never replaced.
+    # data profile (hid / vanilla) from the game's mod manager: HID enabled in the selected mod group -> hid
+    user = eff["user_dir"][0]
+    mods_sqlite = os.path.join(user, "Mods.sqlite") if user else None
+    en = enabled_mods(mods_sqlite)
+    info["hid_dir"] = find_hid(eff["mods_dir"][0], eff["workshop_dir"][0])
+    info["hid"] = hid_related(eff["mods_dir"][0], en, info["hid_dir"])
+    profile, why = choose_profile(info["hid_dir"], en, info["hid"])
+    info["profile"], info["profile_reason"], info["profile_zh"] = profile, why, PROFILE_ZH[profile]
+    info["experimental"] = profile == "vanilla"
+    # The live cache DB is used while it holds a game of the active profile (and a copy of every usable game,
+    # HID or vanilla, is kept); otherwise (game sitting in the main menu, or the last game was played with the
+    # other mod set) the newest kept copy of the active profile is used. A manually set path is never replaced.
     saved, live_g = None, eff["gameplay_db"]
+    live_kind = classify_db(live_g[0]) if live_g[0] else ""
     if live_g[1] != "manual":
-        if has_hid(live_g[0]):
-            if eff["config_db"][0]:
-                remember_hid_dbs(live_g[0], eff["config_db"][0], home)
-        else:
-            saved = saved_hid_dbs(home)
+        if live_kind in PROFILES and eff["config_db"][0]:
+            remember_dbs(live_g[0], eff["config_db"][0], home)
+        if live_kind != profile:
+            saved = saved_dbs(home, profile)
             if saved:
                 eff["gameplay_db"] = (saved["gameplay_db"], "saved")
                 if eff["config_db"][1] != "manual":
                     eff["config_db"] = (saved["config_db"], "saved")
+    eff_kind = classify_db(eff["gameplay_db"][0]) if eff["gameplay_db"][0] else ""
+    info["profile_data"] = {"kind": eff_kind, "ok": eff_kind == profile or eff["gameplay_db"][1] == "manual",
+                            "source": eff["gameplay_db"][1], "live_kind": live_kind}
     fields = {}
     for k, (v, src) in eff.items():
         checks = CHECKS[k](v) if v else [_check("未设置", False, k in OPTIONAL_FIELDS,
@@ -404,26 +504,38 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
             warnings.append("%s（%s）早于 Mods.sqlite（%s）：上次开局之后改过模组设置，数据库可能不是当前模组组合。"
                             "请进游戏开一局（到第一回合即可）再回来刷新。" % (FIELD_LABELS[k], _fmt(t), _fmt(t_mods)))
     info["databases"] = dbs
-    info["saved_hid"] = saved
-    if saved:
-        warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），已改用上次保存的"
-                        "和而不同数据（来自 %s 的一局）。如果之后改过模组组合，请用新组合开一局（到第一回合即可）再回来刷新。"
-                        % (saved["source_mtime"] or saved["created"]))
-    elif live_g[1] != "manual" and live_g[0] and os.path.isfile(live_g[0]) and not has_hid(live_g[0]):
-        warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），也没有保存过和而不同数据："
-                        "领袖、城邦、资源列表现在是原版内容。请启用和而不同开一局（到第一回合即可），再回来点刷新。")
+    info["saved_hid"] = saved if profile == "hid" else None
+    info["saved_vanilla"] = saved if profile == "vanilla" else None
+    live_ok = live_g[1] != "manual" and live_g[0] and os.path.isfile(live_g[0])
+    if profile == "hid":
+        if saved:
+            warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），已改用上次保存的"
+                            "和而不同数据（来自 %s 的一局）。如果之后改过模组组合，请用新组合开一局（到第一回合即可）再回来刷新。"
+                            % (saved["source_mtime"] or saved["created"]))
+        elif live_ok and live_kind != "hid":
+            warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），也没有保存过和而不同数据："
+                            "现在不能刷图。请启用和而不同开一局（到第一回合即可），再回来点刷新。")
+    else:
+        warnings.append("当前是原版模式（%s）：使用游戏自带的风云变幻地图脚本和原版数据。原版模式是试验性的，"
+                        "还没有和实机逐格对比过，生成的图可能和游戏里不一样。" % why)
+        if saved:
+            warnings.append("游戏当前的缓存数据库不是原版风云变幻的一局（游戏停在主菜单，或最近一局启用了和而不同），已改用上次保存的"
+                            "原版数据（来自 %s 的一局）。如果之后改过模组组合，请用新组合开一局（到第一回合即可）再回来刷新。"
+                            % (saved["source_mtime"] or saved["created"]))
+        elif live_ok and live_kind != "vanilla":
+            warnings.append("游戏当前的缓存数据库不是原版风云变幻的一局（游戏停在主菜单，或最近一局启用了和而不同），也没有保存过"
+                            "原版数据：现在不能刷图。请在不启用和而不同的情况下（用现在的模组组合）选“风云变幻”规则开一局"
+                            "（到第一回合即可），再回来点刷新。")
     info["mods_sqlite_mtime"] = _fmt(t_mods)
-    en = enabled_mods(mods_sqlite)
     info["enabled_group"] = en["group"] if en else None
     info["enabled_mod_count"] = len(en["mods"]) if en else None
     info["enabled_mod_ids"] = [m["id"] for m in en["mods"]] if en else None
-    info["hid_dir"] = find_hid(eff["mods_dir"][0], eff["workshop_dir"][0])
-    info["hid"] = hid_related(eff["mods_dir"][0], en, info["hid_dir"])
     if not info["hid_dir"]:
-        warnings.append("没有找到和而不同：本地 Mods 目录和 Steam 创意工坊目录里都没有。目前刷图器只支持和而不同的地图脚本，"
+        warnings.append("没有找到和而不同：本地 Mods 目录和 Steam 创意工坊目录里都没有，所以按原版模式刷图。要刷和而不同的图，"
                         "请先订阅并启用和而不同；如果已经订阅，请在上面手动填写“Steam 创意工坊目录”（…\\steamapps\\workshop\\content\\289070）。")
-    elif en is not None and not any(h["main"] and h["enabled"] for h in info["hid"]):
-        warnings.append("和而不同在当前模组组（%s）里没有启用。" % en["group"])
+    elif en is not None and profile == "vanilla":
+        warnings.append("和而不同在当前模组组（%s）里没有启用，所以按原版模式刷图。要刷和而不同的图，请在游戏的模组管理器里启用它。"
+                        % en["group"])
     reg = load_postpass_registry(eff["engine_dir"][0])
     info["registry_error"] = reg["error"]
     info["map_mods"] = map_mod_status(reg, eff["workshop_dir"][0], eff["mods_dir"][0], en)

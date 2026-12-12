@@ -3,11 +3,16 @@
 map_scripts(hid_dir, loc_db)    HID map scripts: every Maps/*.lua of the HID mod folder, Chinese name from the
                                 mod's Configs/HD_Texts.sql (zh_Hans_CN rows) for its own scripts, else the game's
                                 localization DB (LOC_MAP_<STEM>), else the file name. 千河 / 大草原 first.
-map_sizes(config_db)            six standard sizes with default majors (MapSizes.DefaultPlayers) and city states
-                                (HID HD_CityStatesDiversity defaults 4/8/12/16/20/24).
+vanilla_map_scripts(game_dir, config_db, loc_db)
+                                the vanilla Gathering Storm setup screen's map scripts (base StandardMaps rows of the
+                                configuration DB + the DLC packs' "Maps:Expansion2Maps" rows), engine spec XP2:<file>.
+map_sizes(config_db, profile)   six standard sizes with default majors (MapSizes.DefaultPlayers) and city states
+                                (hid: HD_CityStatesDiversity defaults 4/8/12/16/20/24; vanilla: the game's own
+                                MapSizes.DefaultCityStates 3/6/9/12/15/18).
 leaders(gameplay_db, names)     selectable leaders of full civs, with OceanStart flag and Chinese names.
 city_states(gameplay_db, names) city-state civilizations with Chinese names.
 """
+import glob
 import os
 import re
 import sqlite3
@@ -89,20 +94,186 @@ def map_scripts(hid_dir, loc_db=None):
     return out
 
 
-def map_sizes(config_db=None):
+def map_sizes(config_db=None, profile="hid"):
+    """Six standard sizes with default majors (MapSizes.DefaultPlayers) and city states: profile "hid" ->
+    HID_CITY_STATES (HD_CityStatesDiversity's setup-screen default); "vanilla" -> the game's own
+    MapSizes.DefaultCityStates of the configuration DB (Duel 3 ... Huge 18; no DLC / Expansion2 file changes it),
+    VANILLA_CITY_STATES when the DB is not readable."""
     players = dict(DEFAULT_PLAYERS)
+    cs = dict(HID_CITY_STATES if profile == "hid" else VANILLA_CITY_STATES)
     if config_db and os.path.isfile(config_db):
         try:
             con = _ro(config_db)
             try:
-                for t, p in con.execute("select MapSizeType, DefaultPlayers from MapSizes where Domain='StandardMapSizes'"):
+                for t, p, c in con.execute("select MapSizeType, DefaultPlayers, DefaultCityStates from MapSizes "
+                                           "where Domain='StandardMapSizes'"):
                     if t in players and p:
                         players[t] = int(p)
+                    if profile != "hid" and t in cs and c is not None:
+                        cs[t] = int(c)
             finally:
                 con.close()
         except sqlite3.Error:
             pass
-    return [{"type": s, "zh": SIZE_ZH[s], "majors": players[s], "city_states": HID_CITY_STATES[s]} for s in SIZES]
+    return [{"type": s, "zh": SIZE_ZH[s], "majors": players[s], "city_states": cs[s]} for s in SIZES]
+
+
+# ------------------------------------------------------------------ vanilla (Gathering Storm) map scripts
+# The setup screen's map list for the Expansion2 ruleset is the parameter domain "Maps:Expansion2Maps"
+# (Expansion2_Config.xml RulesetDomainOverrides): the union with the base "StandardMaps" rows (DomainValueUnions in
+# Expansion2_StandardMaps.xml) minus its DomainValueFilters "difference" rows, plus every Maps row any DLC pack adds
+# to "Maps:Expansion2Maps". Only Lua scripts can be generated offline (.Civ6Map files are fixed maps); rows with
+# WorldBuilderOnly / StaticMap are not offered by the setup screen.
+# Files: the Expansion2 ruleset loads DLC\Expansion2\Maps\<file> over Base\Assets\Maps\<file>; scripts that only a
+# DLC pack ships live in DLC\<pack>\Maps (session.find_script resolves "XP2:<file>" the same way).
+VANILLA_STANDARD_FALLBACK = [  # Base StandardMaps Lua rows (DebugConfiguration), used when no configuration DB
+    ("Continents.lua", "LOC_MAP_CONTINENTS", 10), ("Fractal.lua", "LOC_MAP_FRACTAL", 20),
+    ("InlandSea.lua", "LOC_MAP_INLANDSEA", 25), ("Island_Plates.lua", "LOC_MAP_ISLAND_PLATES", 30),
+    ("Lakes.lua", "LOC_MAP_LAKES", 35), ("Pangaea.lua", "LOC_MAP_PANGAEA", 40), ("Seven_Seas.lua", "LOC_MAP_SEVEN_SEAS", 45),
+    ("Shuffle.lua", "LOC_MAP_SHUFFLE", 50), ("Small_Continents.lua", "LOC_MAP_SMALL_CONTINENTS", 55),
+    ("Terra.lua", "LOC_MAP_TERRA", 60), ("../../Assets/Maps/BalanceMaps/Mirror.lua", "LOC_MAP_MIRROR", 70)]
+VANILLA_ZH = {"Continents.lua": "大陆", "Fractal.lua": "分形", "InlandSea.lua": "内海", "Island_Plates.lua": "岛屿板块",
+              "Lakes.lua": "湖泊", "Pangaea.lua": "盘古大陆", "Seven_Seas.lua": "七大洋", "Shuffle.lua": "随机",
+              "Small_Continents.lua": "小型大陆", "Terra.lua": "类地", "Continents_Islands.lua": "大陆和岛屿",
+              "Primordial.lua": "原始", "Splintered_Fractal.lua": "分裂碎片", "Tilted_Axis.lua": "倾斜轴线",
+              "Archipelago_XP2.lua": "群岛", "Highlands_XP2.lua": "高地", "Wetlands_XP2.lua": "湿地", "Mirror.lua": "镜像"}
+# Scripts the setup screen offers that the offline engine does not generate (shown greyed out with the reason).
+# Every other Lua script of the list ran to the end offline (Small and Huge).
+VANILLA_UNSUPPORTED = {
+    "Mirror.lua": "镜像地图有自己的尺寸和出生点规则（只支持极小、对称出生点），离线引擎没有实现",
+}
+VANILLA_FAVOURITES = ["Continents.lua", "Pangaea.lua", "Fractal.lua"]
+VANILLA_CITY_STATES = {"MAPSIZE_DUEL": 3, "MAPSIZE_TINY": 6, "MAPSIZE_SMALL": 9, "MAPSIZE_STANDARD": 12,
+                       "MAPSIZE_LARGE": 15, "MAPSIZE_HUGE": 18}
+XP2_DOMAIN = "Maps:Expansion2Maps"
+
+
+def _xml_rows(path, table):
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    out = []
+    for t in root.iter(table):
+        out += [dict(r.attrib) for r in t if r.tag == "Row"]
+    return out
+
+
+def _dlc_config_files(game_dir):
+    """Configuration XML of every installed DLC pack (Config\\*.xml, Data\\*Config*.xml, Data\\*Maps*.xml; scenario
+    packs excluded: they are separate rulesets)."""
+    out = []
+    root = os.path.join(game_dir or "", "DLC")
+    try:
+        packs = sorted(os.listdir(root), key=str.lower)
+    except OSError:
+        return out
+    for p in packs:
+        if "scenario" in p.lower():
+            continue
+        d = os.path.join(root, p)
+        for sub, pat in (("Config", ".xml"), ("Data", None)):
+            try:
+                names = sorted(os.listdir(os.path.join(d, sub)))
+            except OSError:
+                continue
+            for n in names:
+                low = n.lower()
+                if not low.endswith(".xml"):
+                    continue
+                if pat is None and not ("config" in low or "maps" in low):
+                    continue
+                out.append(os.path.join(d, sub, n))
+    return out
+
+
+def _dlc_zh_texts(game_dir, tags):
+    """zh_Hans_CN text of the wanted tags from the DLC packs' *ConfigText*.xml (the front-end text; the cached
+    DebugLocalization.sqlite only carries base-game text)."""
+    out = {}
+    if not tags:
+        return out
+    rx = re.compile(r'<(?:Replace|Row)\s+Tag="([A-Z0-9_]+)"\s+Language="zh_Hans_CN"\s*>\s*<Text>([^<]*)</Text>')
+    for p in sorted(glob.glob(os.path.join(game_dir or "", "DLC", "*", "Text", "*ConfigText*.xml"))):
+        if "scenario" in p.lower():
+            continue
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as f:
+                txt = f.read()
+        except OSError:
+            continue
+        for tag, text in rx.findall(txt):
+            if tag in tags:
+                out[tag] = text.strip()
+    return out
+
+
+def _script_file(game_dir, f):
+    """(physical path or '', engine spec) of a vanilla setup-screen map file."""
+    base = os.path.basename(f.replace("\\", "/"))
+    for d in [os.path.join(game_dir or "", "DLC", "Expansion2", "Maps"), os.path.join(game_dir or "", "Base", "Assets", "Maps")]:
+        if os.path.isfile(os.path.join(d, base)):
+            return os.path.join(d, base), "XP2:" + base
+    for d in sorted(glob.glob(os.path.join(game_dir or "", "DLC", "*", "Maps"))):
+        if "scenario" in d.lower():
+            continue
+        if os.path.isfile(os.path.join(d, base)):
+            return os.path.join(d, base), "XP2:" + base
+    return "", "XP2:" + base
+
+
+def vanilla_map_scripts(game_dir, config_db=None, loc_db=None):
+    """Map scripts of the vanilla Gathering Storm setup screen (see the comment above), in setup-screen order with
+    the favourites (大陆 / 盘古大陆 / 分形) first. -> [{"file", "script", "zh", "supported", "reason", "path",
+    "sort"}]; unsupported entries stay in the list (the UI shows them disabled)."""
+    rows = []
+    if config_db and os.path.isfile(config_db):
+        try:
+            con = _ro(config_db)
+            try:
+                rows = [(f, n, s) for f, n, s, wb, st in con.execute(
+                    "select File, Name, SortIndex, WorldBuilderOnly, StaticMap from Maps where Domain='StandardMaps'")
+                        if f.lower().endswith(".lua") and not wb and not st]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            rows = []
+    if not rows:
+        rows = list(VANILLA_STANDARD_FALLBACK)
+    removed = set()
+    for p in _dlc_config_files(game_dir):
+        for r in _xml_rows(p, "DomainValueFilters"):
+            if r.get("Domain") == XP2_DOMAIN and (r.get("Filter") or "").lower() == "difference":
+                removed.add(r.get("Value"))
+        for r in _xml_rows(p, "Maps"):
+            f = r.get("File") or ""
+            if (r.get("Domain") == XP2_DOMAIN and f.lower().endswith(".lua") and "{" not in f
+                    and r.get("WorldBuilderOnly") not in ("1", "true") and r.get("StaticMap") not in ("1", "true")):
+                try:
+                    s = int(r.get("SortIndex") or 10)
+                except ValueError:
+                    s = 10
+                rows.append((f, r.get("Name") or "", s))
+    seen, ents = set(), []
+    for f, name, sort in rows:
+        if f in removed or f in seen:
+            continue
+        seen.add(f)
+        ents.append((f, name, sort))
+    tags = {n for _f, n, _s in ents if n}
+    zh = _loc(loc_db, sorted(tags))
+    zh.update({k: v for k, v in _dlc_zh_texts(game_dir, tags - set(zh)).items()})
+    out = []
+    for f, name, sort in ents:
+        base = os.path.basename(f.replace("\\", "/"))
+        path, spec = _script_file(game_dir, f)
+        reason = VANILLA_UNSUPPORTED.get(base) or ("" if path else "游戏目录里没有这个脚本文件（相应的 DLC 没有安装？）")
+        out.append({"file": base, "script": spec, "zh": zh.get(name) or VANILLA_ZH.get(base) or base[:-4].replace("_", " "),
+                    "supported": not reason, "reason": reason, "path": path, "sort": sort, "hid_own": False})
+    out.sort(key=lambda e: (not e["supported"],
+                            VANILLA_FAVOURITES.index(e["file"]) if e["file"] in VANILLA_FAVOURITES else len(VANILLA_FAVOURITES),
+                            e["sort"], e["zh"]))
+    return out
 
 
 def leaders(gameplay_db, names=None):

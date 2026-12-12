@@ -61,13 +61,23 @@ def evaluate(map_dir, spec):
     return row
 
 
+def data_profile(map_dir):
+    """"hid" / "vanilla" as recorded by session.py in meta.json (None for maps made before it was recorded)."""
+    try:
+        with open(os.path.join(map_dir, "meta.json"), encoding="utf-8") as f:
+            return json.load(f).get("data_profile")
+    except (OSError, ValueError):
+        return None
+
+
 def report(map_dir, spec, outdir):
     import filters
     import report_html
     A, md, ctx = _load(map_dir)
     a = A.analyze(ctx, spec.get("player", 0), spec.get("key_city_states") or [])
     ev = filters.evaluate(a, spec)
-    return report_html.write_report(ctx, a, outdir, filter_result=ev)
+    # maps generated from vanilla (non-HID) data are experimental: never compared plot by plot with the game
+    return report_html.write_report(ctx, a, outdir, filter_result=ev, experimental=data_profile(map_dir) == "vanilla")
 
 
 def main(argv=None):

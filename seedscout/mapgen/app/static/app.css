@@ -3,12 +3,15 @@
 :root {
   --ink: #222; --muted: #777; --line: #ccc; --th: #f0ece4; --accent: #c33; --ok: #080; --bad: #c00;
   --key: #fff3c4; --info: #2a6fb0; --dark: #222; --gold: #ffd54a; --paper: #fafaf5;
+  --page-w: 1480px;   /* width of the centred card; the header lines up with it */
 }
 * { box-sizing: border-box; }
 html { background: #ece9e2; }
 body { font-family: "Microsoft YaHei", "Microsoft YaHei UI", sans-serif; margin: 0; color: var(--ink); font-size: 15px; line-height: 1.5; }
-/* centred white card like the scout report; the results table may be wider than the card (see #rows-wrap) */
-main { padding: 10px 32px 18px; max-width: 1480px; margin: 16px auto 28px; background: #fff; border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.12); }
+/* centred white card like the scout report. The "运行与结果" tab (body.wide, set by showTab) uses a wider card so the
+   results table fits; everything on a tab shares the card's edges, a wider table scrolls inside #rows-wrap */
+body.wide { --page-w: 2320px; }
+main { padding: 10px 32px 18px; max-width: min(var(--page-w), calc(100vw - 32px)); margin: 16px auto 28px; background: #fff; border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.12); }
 h2 { font-size: 19.5px; border-bottom: 2px solid var(--accent); padding-bottom: 2px; margin-top: 18px; }
 h3 { font-size: 16.5px; margin: 14px 0 6px; }
 table { border-collapse: collapse; font-size: 15px; margin: 4px 0; }
@@ -22,12 +25,19 @@ code { background: var(--paper); padding: 0 4px; }
 .grid { display: flex; flex-wrap: wrap; gap: 24px; } .grid > * { flex: 1 1 420px; min-width: 0; }
 .hidden { display: none !important; }
 
-header.top { display: flex; align-items: center; gap: 26px; background: var(--dark); color: #fff; padding: 10px max(24px, calc((100vw - 1480px) / 2 + 8px)); position: sticky; top: 0; z-index: 5; }
+header.top { display: flex; align-items: center; gap: 26px; background: var(--dark); color: #fff; padding: 10px max(24px, calc((100vw - var(--page-w)) / 2 + 8px)); position: sticky; top: 0; z-index: 5; }
 .brand { font-size: 20.5px; font-weight: bold; color: var(--gold); white-space: nowrap; }
 nav a { color: #ddd; margin-right: 16px; cursor: pointer; padding: 4px 2px; font-size: 16.5px; text-decoration: none; }
 nav a.active { color: #fff; border-bottom: 3px solid var(--accent); }
 .badge { margin-left: auto; font-size: 15px; }
-.badge .ok { color: #7d7; } .badge .bad { color: #f77; }
+.badge .ok { color: #7d7; } .badge .bad { color: #f77; } .badge .warnc { color: #fb5; }
+/* environment summary with reminders or problems: a control that opens 设置 → 环境检测 */
+.badge .envlink { cursor: pointer; padding: 3px 10px; border: 1px solid rgba(255,255,255,.28); border-radius: 4px; white-space: nowrap; }
+.badge .envlink::after { content: " ›"; }
+.badge .envlink:hover, .badge .envlink:focus-visible { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.6); text-decoration: underline; }
+.badge .envlink:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+#env-warn.flash .warn { animation: warnflash 1.6s ease-out; }
+@keyframes warnflash { 0%, 40% { box-shadow: 0 0 0 3px #e0a000; } 100% { box-shadow: 0 0 0 3px transparent; } }
 
 button { font-family: inherit; font-size: 15px; padding: 3px 12px; border: 1px solid #aaa; background: #f6f6f6; border-radius: 3px; cursor: pointer; }
 button:hover { background: #eee; } button:disabled { opacity: .5; cursor: default; }
@@ -45,6 +55,9 @@ table.form td input.path { width: 640px; max-width: 70vw; }
 .legend { font-size: 13.5px; margin: 4px 0; } .legend span { margin-right: 14px; }
 .card { border: 1px solid #e3ddd0; background: #fffdf8; padding: 4px 14px 10px; margin: 10px 0; border-radius: 4px; }
 .warn { background: #fff3c4; border-left: 4px solid #e0a000; padding: 6px 10px; margin: 6px 0; font-size: 15px; }
+.profile { border: 1px solid #e3ddd0; background: #fffdf8; padding: 6px 12px; margin: 8px 0; border-radius: 4px; font-size: 15px; }
+.profile.exp { background: #fff3c4; border: 2px solid #d9a400; }
+.exptag { background: #d9a400; color: #fff; border-radius: 3px; padding: 0 5px; font-size: 13px; font-weight: bold; margin-left: 4px; }
 .presets { margin: 8px 0; font-size: 15px; }
 #r-leader { display: block; width: 360px; margin-top: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; max-height: 120px; overflow: auto; }
@@ -128,6 +141,6 @@ table.stats td:nth-child(2) { max-width: 560px; }
 .subtabs a.active { color: var(--ink); font-weight: bold; background: #fffdf8; border-color: #e3ddd0; margin-bottom: -1px; }
 .about .aname { font-size: 20px; } .about a, .foot a { color: var(--info); cursor: pointer; }
 .foot { margin-top: 26px; padding-top: 10px; border-top: 1px solid #eee; text-align: center; color: var(--muted); font-size: 13px; }
-/* the results table can be wider than the card: centred on the page, up to the window width, scrolls beyond that */
-#rows-wrap { width: max-content; max-width: calc(100vw - 40px); margin-left: 50%; transform: translateX(-50%); overflow-x: auto; background: #fff; }
+/* the results table stays inside the card; when it is wider than the card it scrolls horizontally here */
+#rows-wrap { max-width: 100%; overflow-x: auto; }
 td, th { padding: 4px 8px; }

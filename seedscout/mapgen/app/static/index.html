@@ -27,6 +27,7 @@
   <h2>环境检测</h2>
   <p class="muted">自动检测文明6安装、Mods、创意工坊和游戏缓存数据库。每一项都可以手动填写覆盖（留空 = 用自动检测的值）。保存位置：<code id="cfgpath"></code></p>
   <div class="legend"><span class="chk ok">正常</span><span class="chk bad">有问题，需要处理</span><span class="chk info">可选 / 仅提示，不影响刷图</span></div>
+  <div id="env-profile"></div>
   <div id="env-warn"></div>
   <table class="form" id="env-fields"></table>
   <p><button id="env-save" class="primary">保存路径</button> <button id="env-refresh">重新检测</button> <span id="env-msg"></span></p>
@@ -45,6 +46,7 @@
 <!-- ======================================================= 刷图要求 -->
 <section id="tab-req" class="tab">
   <h2>刷图要求</h2>
+  <div id="req-profile"></div>
   <div class="presets">预设：<select id="preset-sel"><option value="">（选择预设）</option></select>
     <button id="preset-load">载入</button> <input id="preset-name" placeholder="预设名称" maxlength="60">
     <button id="preset-save">保存为预设</button> <button id="preset-del">删除</button> <span id="preset-msg"></span></div>
@@ -52,10 +54,10 @@
     <div class="card">
       <h3>地图</h3>
       <table class="form">
-        <tr><th>地图脚本</th><td><select id="r-script"></select></td></tr>
+        <tr><th>地图脚本</th><td><select id="r-script"></select><div class="muted" id="r-script-note"></div></td></tr>
         <tr><th>地图尺寸</th><td><select id="r-size"></select></td></tr>
         <tr><th>文明数</th><td><input id="r-majors" type="number" min="2" max="24"> <span class="muted">默认随尺寸</span></td></tr>
-        <tr><th>城邦数</th><td><input id="r-cs" type="number" min="0" max="40"> <span class="muted">和而不同默认 4/8/12/16/20/24</span></td></tr>
+        <tr><th>城邦数</th><td><input id="r-cs" type="number" min="0" max="40"> <span class="muted" id="r-cs-hint">默认随尺寸</span></td></tr>
         <tr><th>我的领袖</th><td><input id="r-leader-q" placeholder="搜索领袖或文明（留空 = 随机）" autocomplete="off">
           <select id="r-leader" size="6"></select><div class="muted" id="r-leader-cur"></div></td></tr>
       </table>
@@ -114,6 +116,7 @@
   <h2>运行与结果</h2>
   <div class="runbar">批次：<select id="run-sel"></select> <button id="run-stop">停止</button> <button id="run-resume">继续</button>
     <label><input type="checkbox" id="only-pass"> 只看通过的</label> <span id="run-engine" class="muted"></span></div>
+  <div id="run-exp"></div>
   <div id="run-head"></div>
   <div id="run-rulestats"></div>
   <div class="progress"><div id="pbar"></div></div>
@@ -155,7 +158,7 @@
   <h2>关于</h2>
   <div class="card about">
     <p><b class="aname">Civ6 Seed Scout 刷图器</b> <span id="about-ver" class="muted"></span></p>
-    <p>在游戏外离线生成文明6的地图，按你的条件筛选出生点，给出可以直接填进“高级设置”的地图种子和游戏种子。主要为“和而不同”模组的千河、大草原地图开发和验证。</p>
+    <p>在游戏外离线生成文明6的地图，按你的条件筛选出生点，给出可以直接填进“高级设置”的地图种子和游戏种子。主要为“和而不同”模组的千河、大草原地图开发和验证；没有启用和而不同时按原版风云变幻刷图（试验性，还没有和实机逐格对比过）。</p>
     <table class="form" id="about-links"></table>
     <p class="muted">本工具不修改游戏文件，只在本机 127.0.0.1 上运行，不联网。生成结果取决于你当前启用的模组组合和游戏版本。
       非官方工具，与 Firaxis Games、2K 无关。</p>

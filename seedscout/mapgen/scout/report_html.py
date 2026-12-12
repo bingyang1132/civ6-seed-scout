@@ -162,7 +162,12 @@ def _strategic_html(a, filter_result=None):
     return "<tr><th>%d 环内战略（格数）</th><td>%s</td></tr>" % (N, txt or "无")
 
 
-def write_report(ctx, a, outdir, filter_result=None):
+EXPERIMENTAL_NOTE = ("试验性（未与实机逐格对比）：这张图按原版风云变幻（没有启用和而不同）的数据生成。原版模式还没有和游戏里的"
+                     "实际地图逐格对比过，地形、资源、出生点都可能和实机不同，开局前请自己确认。")
+
+
+def write_report(ctx, a, outdir, filter_result=None, experimental=False):
+    """experimental: maps from the vanilla (non-HID) data profile get a banner (EXPERIMENTAL_NOTE)."""
     os.makedirs(outdir, exist_ok=True)
     rp = render_png.render_rings(ctx, a, os.path.join(outdir, "scout_rings.png"))
     tp = render_png.render_thumbnail(ctx, a, os.path.join(outdir, "scout_map.png"))
@@ -183,7 +188,10 @@ th{background:#f0ece4} td.num{text-align:right} tr.key td{background:#fff3c4;fon
 .seeds b{color:#ffd54a;font-size:24px;margin:0 6px} .ok{color:#080;font-weight:bold} .bad{color:#c00;font-weight:bold}
 .grid{display:flex;flex-wrap:wrap;gap:24px} .muted{color:#777;font-size:13px} img{max-width:100%%;border:1px solid #bbb}
 pre{font-family:"Microsoft YaHei UI",monospace;font-size:14.5px;line-height:1.15;background:#fafaf5;padding:8px}
+.exp{background:#fff3c4;border:2px solid #d9a400;color:#5a4300;font-weight:bold;padding:8px 12px;border-radius:4px;margin:0 0 10px}
 </style></head><body>""" % (_e(m["map_seed"]), _e(m["game_seed"])))
+    if experimental:
+        P.append('<div class="exp">%s</div>' % _e(EXPERIMENTAL_NOTE))
     P.append("<div class=hdr><h1>刷图报告：%s（%s） · %s</h1>" % (_e(s["civ_zh"]), _e(s["leader_zh"]), _e(m["script"])))
     P.append('<div class="seeds">地图种子<b>%s</b> 游戏种子<b>%s</b> 地图 %s · 尺寸 %s（%dx%d）</div>' % (
         _e(m["map_seed"]), _e(m["game_seed"]), _e(m["script"]), _e(m["map_size_zh"]), m["W"], m["H"]))

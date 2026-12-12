@@ -182,10 +182,33 @@ def copy_side_files(log, dst, latest):
     return done
 
 
-def script_spec(script):
+HID_GUID = "521b8777-0977-4859-a5ee-3e411a732e5c"
+
+
+def hid_enabled(*blocks):
+    """True / False when a dump block lists the game's mods (MapDump "enabled_mods" = GameConfiguration.GetEnabledMods,
+    "{Id=<guid>,...}" items; "mods" = Modding.GetActiveMods, {'id': <guid>, ...}), None when no block has a list.
+    HID in either list counts as enabled."""
+    seen = False
+    for b in blocks:
+        for key in ("enabled_mods", "mods"):
+            mods = (b or {}).get(key) or []
+            if mods:
+                seen = True
+                if any(HID_GUID in str(m).lower() for m in mods):
+                    return True
+    return False if seen else None
+
+
+def script_spec(script, hid_on=None):
+    """session.py script spec of the game's MAP_SCRIPT: MOD:<file> when Harmony in Diversity was enabled in that
+    game (hid_on True, or unknown = the old behaviour) and its Maps folder has the file, else XP2:<file> (the game's
+    own Gathering Storm script; session.find_script also looks in the other DLC packs' Maps folders)."""
     if not script:
         return None
     base = os.path.basename(str(script).replace("\\", "/"))
+    if hid_on is False:
+        return "XP2:" + base
     hd = HD_MAPS
     try:
         import env as _env
@@ -315,7 +338,7 @@ def collect(log, out_dir, force=False, quiet=False, copy_logs=True, accept_corru
         players["source"] = f"{os.path.abspath(log) if isinstance(log, str) else 'lines'} blocks {used_ids}"
         derived = derive(gp)
         meta = {"sid": sid, "name": name, "map_seed": hdr["map_seed"], "game_seed": hdr["game_seed"],
-                "script": script, "script_spec": script_spec(script),
+                "script": script, "script_spec": script_spec(script, hid_enabled(gp, u["parsed"] if u else None)),
                 "map_size_type": (gp.get("grid") or {}).get("map_size_type"), "grid": gp.get("grid"),
                 "turn": hdr.get("turn"), "start_turn": hdr.get("start_turn"), "when": hdr.get("when"),
                 "map_source_ctx": mapsrc["ctx"], "blocks_used": used_ids,

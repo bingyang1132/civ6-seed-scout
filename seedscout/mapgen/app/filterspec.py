@@ -152,6 +152,27 @@ BUILTIN_PRESETS = [
 ]
 
 
+VANILLA_TEXT = {  # template key -> (name, note) in the vanilla profile (HID wording does not apply)
+    "stone": ("指定资源：石头（巨石阵）4 环内",
+              "巨石阵必须建在与石头相邻的平坦地形上（数据库 Buildings.AdjacentResource = RESOURCE_STONE）；"
+              "首都 3 环内的格与它相邻 → 4 环内要有石头。换成别的资源即可要求任意指定资源"),
+}
+
+
+def templates(profile="hid"):
+    """TEMPLATES for the active data profile. HID-only templates are not removed here: they carry "requires"
+    (industry_categories, empty without HID data) and the page hides them; vanilla gets neutral texts."""
+    if profile == "hid":
+        return TEMPLATES
+    out = []
+    for t in TEMPLATES:
+        t = dict(t)
+        if t.get("key") in VANILLA_TEXT:
+            t["name"], t["note"] = VANILLA_TEXT[t["key"]]
+        out.append(t)
+    return out
+
+
 def default_rules():
     return filters.load_spec(None)["rules"]
 

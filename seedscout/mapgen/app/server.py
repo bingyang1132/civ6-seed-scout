@@ -36,7 +36,7 @@ import hidmeta  # noqa: E402
 import paths  # noqa: E402
 import validate  # noqa: E402
 
-VERSION = "0.2.3"
+VERSION = "0.3.0"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -98,7 +98,10 @@ class App:
             with self.lock:
                 f = self.env()["fields"]
                 db = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
+                prof = self.profile()
                 fp, side = hidmeta.fingerprint(db), l10n.CACHE + ".fp"
+                if fp and prof != "hid":      # vanilla: HID's texts only fill gaps (l10n._source_files)
+                    fp = prof + ":" + fp
                 try:
                     with open(side, encoding="utf-8") as fh:
                         have = fh.read().strip()
@@ -108,7 +111,7 @@ class App:
                 if db and stale and self._l10n_tried != (db, fp):
                     self._l10n_tried = (db, fp)
                     print("building the name table: %s" % l10n.CACHE, flush=True)
-                    l10n.build(db=db, out=l10n.CACHE, verbose=False)
+                    l10n.build(db=db, out=l10n.CACHE, verbose=False, hid=prof == "hid")
                     if fp:
                         with open(side, "w", encoding="utf-8") as fh:
                             fh.write(fp)
@@ -118,40 +121,98 @@ class App:
         except Exception:  # noqa: BLE001
             return None
 
+    def profile(self):
+        """Active data profile: "hid" or "vanilla" (detect.choose_profile, from the game's mod manager state)."""
+        return self.env()["info"].get("profile") or "hid"
+
     def meta(self):
         e = self.env()
         f = e["fields"]
+        prof = self.profile()
         hid = e["info"].get("hid_dir") or ""
-        key = tuple(f[k]["value"] for k in ("mods_dir", "gameplay_db", "config_db", "user_dir", "engine_dir")) + (hid,)
+        key = tuple(f[k]["value"] for k in ("mods_dir", "gameplay_db", "config_db", "user_dir", "engine_dir", "game_dir")) + (hid,)
         mt = tuple(os.path.getmtime(v) if v and os.path.isfile(v) else 0 for v in key)
         with self.lock:
-            if self._meta is not None and self._meta_key == (key, mt):
+            if self._meta is not None and self._meta_key == (key, mt, prof):
                 return self._meta
             nm = self.names()
             loc = os.path.join(f["user_dir"]["value"], "Cache", "DebugLocalization.sqlite") if f["user_dir"]["value"] else None
             gdb = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
-            lists = hidmeta.lists(gdb, nm, f["mods_dir"]["value"], loc, f["engine_dir"]["value"], hid)
-            m = {"scripts": gamedata.map_scripts(hid, loc),
-                 "sizes": gamedata.map_sizes(f["config_db"]["value"] if f["config_db"]["ok"] else None),
+            cdb = f["config_db"]["value"] if f["config_db"]["ok"] else None
+            # HID-only lists (industry usages ...) stay empty without HD_ tables; in the vanilla profile the HID mod
+            # folder is not read at all (its texts must not rename vanilla content)
+            lists = hidmeta.lists(gdb, nm, f["mods_dir"]["value"] if prof == "hid" else "", loc, f["engine_dir"]["value"],
+                                  hid if prof == "hid" else "")
+            if prof == "hid":
+                scripts, unsupported = gamedata.map_scripts(hid, loc), []
+            else:
+                allv = gamedata.vanilla_map_scripts(f["game_dir"]["value"], cdb, loc)
+                scripts = [s for s in allv if s["supported"]]
+                unsupported = [{"file": s["file"], "zh": s["zh"], "reason": s["reason"]} for s in allv if not s["supported"]]
+            m = {"profile": prof, "profile_zh": detect.PROFILE_ZH[prof], "experimental": prof == "vanilla",
+                 "scripts": scripts, "scripts_unsupported": unsupported,
+                 "sizes": gamedata.map_sizes(cdb, prof),
                  "leaders": gamedata.leaders(gdb, nm), "city_states": gamedata.city_states(gdb, nm),
-                 "rule_ui": filterspec.ui_catalog(), "templates": filterspec.TEMPLATES,
+                 "rule_ui": filterspec.ui_catalog(), "templates": filterspec.templates(prof),
                  "default_rules": filterspec.default_rules(),
                  "default_key_city_states": [], "cpu_count": os.cpu_count() or 2,
                  "lists": lists, "builtin_presets": filterspec.builtin_presets(),
                  "fingerprint": hidmeta.fingerprint(gdb)}
-            self._meta, self._meta_key = m, (key, mt)
+            self._meta, self._meta_key = m, (key, mt, prof)
             return m
 
-    def require_hid_data(self):
-        """Refuse to generate from base-game data while HID is installed and enabled: the maps would silently
-        differ from the game (the game rewrites its cache DB with base-game data when it is started)."""
+    def require_profile_data(self):
+        """Refuse to generate when the gameplay DB in use does not belong to the active profile: base-game data
+        (the game rewrites its cache DB at the main menu) or the other mod set would make maps that silently differ
+        from the game. A manually set DB path is trusted."""
         e = self.env()
         g = e["fields"]["gameplay_db"]
-        hid_on = any(h["main"] and h["enabled"] is not False for h in e["info"].get("hid") or [])
-        if hid_on and g["source"] != "manual" and g["ok"] and not detect.has_hid(g["value"]):
+        if g["source"] == "manual" or not g["ok"]:
+            return
+        prof = self.profile()
+        kind = detect.classify_db(g["value"])
+        if kind == prof:
+            return
+        if prof == "hid":
             raise ValueError("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），刷图器也还没有保存过"
                              "和而不同数据，现在生成的图会和游戏里不一样。请启用和而不同开一局（到第一回合即可），"
                              "再回到“设置 → 环境检测”点刷新。")
+        raise ValueError("原版模式（没有启用和而不同）需要一局原版风云变幻的游戏数据，但游戏当前的缓存数据库不是（游戏停在主菜单，"
+                         "或最近一局启用了和而不同），刷图器也还没有保存过原版数据。请在游戏里不启用和而不同（用现在的模组组合），"
+                         "选“风云变幻”规则开一局（到第一回合即可），再回到“设置 → 环境检测”点刷新。")
+
+    require_hid_data = require_profile_data      # old name
+
+    def last_request_key(self):
+        """Config key of the last submitted request form, one per profile (the two profiles have different map
+        scripts, leaders and city states): "last_request" (hid, the old key) / "last_request_vanilla"."""
+        return "last_request" if self.profile() == "hid" else "last_request_vanilla"
+
+    def validation_dbs(self, capture_name):
+        """(gameplay_db, config_db) for re-generating a capture: data of the capture's own profile (HID in the
+        capture's enabled-mod list -> hid, else vanilla), i.e. the DB in use when it serves that profile, else the
+        newest kept copy of that profile. Raises ValueError when there is none."""
+        kind = "hid"
+        try:
+            d = os.path.join(self.p("captures_dir"), capture_name)
+            if validate.NAME_RX.match(capture_name or "") and os.path.isfile(os.path.join(d, "capture.json")):
+                with open(os.path.join(d, "capture.json"), encoding="utf-8") as fh:
+                    cap = json.load(fh)
+                ids = " ".join(str(m) for c in ("gameplay", "ui") for k in ("enabled_mods", "mods")
+                               for m in ((cap.get(c) or {}).get(k) or []))
+                if ids and detect.HID_GUID not in ids.lower():
+                    kind = "vanilla"
+        except (OSError, ValueError):
+            pass
+        f = self.env()["fields"]
+        g, c = f["gameplay_db"], f["config_db"]
+        if g["ok"] and (g["source"] == "manual" or detect.classify_db(g["value"]) == kind):
+            return g["value"], c["value"]
+        s = detect.saved_dbs(self.home, kind)
+        if s:
+            return s["gameplay_db"], s["config_db"]
+        raise ValueError("这份采集是%s的一局，但现在没有%s的游戏数据：请用和采集时相同的模组组合开一局（到第一回合即可），"
+                         "再回到“设置 → 环境检测”点刷新。" % ((detect.PROFILE_ZH[kind],) * 2))
 
     def valid_lists(self):
         """{source: set of keys} of the meta lists (None when this DB has no such data) for rule validation."""
@@ -307,11 +368,12 @@ class App:
         for k in ("engine_dir", "python_exe", "mods_dir"):
             if not f[k]["ok"]:
                 raise ValueError("环境未就绪：%s" % f[k]["label"])
-        self.require_hid_data()
+        self.require_profile_data()
         scripts = {s["script"]: s for s in meta["scripts"]}
         script = req.get("script")
         if script not in scripts:
-            raise ValueError("请选择地图脚本")
+            raise ValueError("请选择地图脚本" if not script else
+                             "当前%s模式没有地图脚本 %s（切换过模组组合？请重新选择地图脚本）" % (meta["profile_zh"], script))
         sizes = {s["type"]: s for s in meta["sizes"]}
         size = req.get("size")
         if size not in sizes:
@@ -370,7 +432,9 @@ class App:
         # mod adaptations
         mm = self.cfg.get("mods") or {}
         mods_info = env["info"].get("map_mods") or []
-        mod_list = None
+        # the enabled-mod list goes with every mode: besides choosing the scripts in "auto" it tells postpass.py
+        # whether HID's Maps/Utility files are in the VFS of the scripts it runs (not in the vanilla profile)
+        mod_list = env["info"].get("enabled_mod_ids")
         if mm.get("mode") == "off":
             post = "none"
         elif mm.get("mode") == "custom":
@@ -378,8 +442,9 @@ class App:
             post = ",".join(on) if on else "none"
         else:
             post = "auto"
-            mod_list = env["info"].get("enabled_mod_ids")
-        sp = {"script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
+        prof = meta["profile"]
+        sp = {"profile": prof, "experimental": prof == "vanilla",
+              "script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
               "majors": majors, "city_states": css, "human": human,
               "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
               "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, None, list_names),
@@ -469,7 +534,7 @@ class App:
             spec = self.build_run_spec(req)
         pm = st.get("post_mods") or "auto"
         if pm != "auto":
-            spec["post_mods"], spec["mod_list"] = pm, None
+            spec["post_mods"] = pm     # mod_list stays: postpass.py still needs to know whether HID is enabled
         spec["favorite"] = it["id"]
         return self.get_engine().local.start_run(spec)
 
@@ -591,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/meta":
             m = dict(A.meta())
             m["presets"] = {k: A.upgrade_request(v) for k, v in (A.cfg.get("presets") or {}).items()}
-            m["last_request"] = A.upgrade_request(A.cfg.get("last_request"))
+            m["last_request"] = A.upgrade_request(A.cfg.get(A.last_request_key()))
             return self._send(200, m)
         if u.path == "/api/runs":
             return self._send(200, {"runs": A.get_engine().list_runs()})
@@ -672,7 +737,7 @@ class Handler(BaseHTTPRequestHandler):
             req = b.get("request") or {}
             spec = A.build_run_spec(req)
             with A.lock:
-                A.cfg["last_request"] = req
+                A.cfg[A.last_request_key()] = req
                 config.save(A.cfg)
             run_id = A.get_engine().start_run(spec)
             return self._send(200, {"ok": True, "id": run_id})
@@ -699,9 +764,9 @@ class Handler(BaseHTTPRequestHandler):
             A.validator.collect(A.p("python_exe"), A.p("engine_dir"), A.p("captures_dir"))
             return self._send(200, {"ok": True})
         if len(parts) == 4 and parts[:2] == ["api", "captures"] and parts[3] == "validate":
-            A.require_hid_data()
+            gdb, cdb = A.validation_dbs(parts[2])
             A.validator.start(parts[2], A.p("captures_dir"), A.p("python_exe"), A.p("engine_dir"),
-                              dbs={"AUTOCIV_GAMEPLAY_DB": A.p("gameplay_db"), "AUTOCIV_CONFIG_DB": A.p("config_db")})
+                              dbs={"AUTOCIV_GAMEPLAY_DB": gdb, "AUTOCIV_CONFIG_DB": cdb})
             return self._send(200, {"ok": True})
         return self._err(404, "not found")
 

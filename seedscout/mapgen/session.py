@@ -186,6 +186,36 @@ def include_dirs(which):
     return xp2
 
 
+def dlc_script_dirs():
+    """<game>\\DLC\\<pack>\\Maps of every installed DLC pack except Expansion2 (searched by name, alphabetical).
+    In a Gathering Storm game the packs import their own map scripts for the Expansion2 ruleset into the VFS:
+    Archipelago_XP2.lua (Expansion1, criteria Expansion1_Expansion2), Highlands_XP2.lua (Byzantium_Gaul),
+    Wetlands_XP2.lua (Portugal). Only the script itself comes from there: no pack imports Maps/Utility files for
+    the Expansion2 ruleset (Expansion1's Utility copies are criteria Expansion1 only), so includes still resolve
+    against include_dirs("XP2")."""
+    root = env.current().game_path("DLC")
+    try:
+        packs = sorted(os.listdir(root), key=str.lower)
+    except OSError:
+        return []
+    return [os.path.join(root, p, "Maps") for p in packs
+            if p.lower() != "expansion2" and "scenario" not in p.lower() and os.path.isdir(os.path.join(root, p, "Maps"))]
+
+
+def find_script(which, name, dirs=None):
+    """Path of a map script spec <which>:<name>. MOD / XP2 / BASE: first hit in include_dirs(which); an XP2 script
+    that the game's DLC\\Expansion2 and Base folders do not have is then looked up in the other DLC packs
+    (dlc_script_dirs). Raises FileNotFoundError."""
+    for d in dirs or include_dirs(which):
+        if os.path.isfile(os.path.join(d, name)):
+            return os.path.join(d, name)
+    if which == "XP2" and os.path.basename(name) == name:
+        for d in dlc_script_dirs():
+            if os.path.isfile(os.path.join(d, name)):
+                return os.path.join(d, name)
+    raise FileNotFoundError("map script %s:%s not found" % (which, name))
+
+
 class Session:
     def __init__(self, script, size, map_seed, game_seed, ruleset="hd", map_cfg=None, game_cfg=None,
                  game_predraws=0, native_fractal=True, lenient=False, players=None, start_era="ERA_ANCIENT",
@@ -200,8 +230,11 @@ class Session:
         self.script_spec = script
         which, name = script.split(":", 1)
         self.dirs = include_dirs(which)
-        self.script_path = next(os.path.join(d, name) for d in self.dirs if os.path.isfile(os.path.join(d, name)))
+        self.script_path = find_script(which, name, self.dirs)
         self.gi = GameInfoDB(ruleset)
+        # data profile of the gameplay DB (recorded in meta.json; the report marks "vanilla" maps as experimental):
+        # "hid" = written by a game with Harmony in Diversity (HD_ tables), else "vanilla"
+        self.data_profile = "hid" if any(t.startswith("HD_") for t in self.gi._tables) else "vanilla"
         maps = self.gi.rows("Maps")
         row = next(r for r in maps if r["MapSizeType"] == size)
         self.map_size_index = row["Index"]
@@ -758,7 +791,7 @@ class Session:
         meta = {
             "script": self.script_spec, "script_path": self.script_path, "width": w.W, "height": w.H,
             "map_size_index": self.map_size_index, "map_seed": self.map_seed, "game_seed": self.game_seed,
-            "database": gi.path, "ruleset": gi.ruleset,
+            "database": gi.path, "ruleset": gi.ruleset, "data_profile": self.data_profile,
             "databases": {"gameplay": env.db_info(gi.path), "configuration": env.db_info(_config_db())},
             "locations": env.current().describe(), "map_cfg": self.map_cfg, "map_cfg_source": self.map_cfg_source,
             "game_cfg": self.game_cfg, "cfg_reads": self.cfg_reads,

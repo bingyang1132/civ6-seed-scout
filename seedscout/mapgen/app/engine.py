@@ -28,7 +28,7 @@ is resolved once (setup/leader_values.auto) into <run>/leader_values.json.
 Run directory  <runs_dir>/<run_id>/
     run.json        the spec + seed pairs + engine + created time
     filter.json     the filters.py spec
-    mod_list.json   enabled mod ids (for session.py --mod-list), when known
+    mod_list.json   enabled mod ids (for session.py --mod-list, any post-mods mode), when known
     rows.jsonl      one JSON row per finished map (append-only; resumable)
     state.json      {"status": running|stopped|done|interrupted|failed, ...}
     maps/<tag>/     players.json + session.py --lite output (grid.npz, startpos.npz, meta.json) + row.json
@@ -315,6 +315,7 @@ class LocalEngine:
                 "script": sp.get("script"), "script_zh": sp.get("script_zh"), "size": sp.get("size"),
                 "size_zh": sp.get("size_zh"), "post_mods": sp.get("post_mods"), "workers": sp.get("workers"),
                 "human": sp.get("human"), "human_zh": sp.get("human_zh"), "filter_text": sp.get("filter_text"),
+                "profile": sp.get("profile") or "hid", "experimental": bool(sp.get("experimental")),
                 "progress": prog}
 
     def _set_state(self, d, status, **kw):
@@ -405,7 +406,7 @@ class LocalEngine:
                 cmd = [py, os.path.join(eng, "session.py"), "--script", sp["script"], "--size", sp["size"],
                        "--seed", str(m), "--game-seed", str(g), "--players", players, "--lite", "--out", mdir,
                        "--post-mods", sp.get("post_mods") or "auto"]
-                if sp.get("mod_list") is not None and (sp.get("post_mods") or "auto") == "auto":
+                if sp.get("mod_list") is not None:     # every post-mods mode (postpass.py: HID enabled or not)
                     cmd += ["--mod-list", os.path.join(r.dir, "mod_list.json")]
                 rc, out = self._run_cmd(r, cmd, log, 1800)
                 if r.stop_flag.is_set():
@@ -454,7 +455,7 @@ class RollEngine(LocalEngine):
     map = game + 1); fixed map + N -> --map-seeds M --game-seeds random:N --rng-seed R; an explicit pair list ->
     --pairs @<run>/pairs.txt. Also passed: the snapshot DBs (--gameplay-db / --config-db, --no-snapshot: the app
     already made the snapshot), every other location (AUTOCIV_* environment), --mod-list <run>/mod_list.json
-    (post-mods auto with a known enabled-mod list), --key (an empty list = no key city-states), --leader-values
+    (any post-mods mode with a known enabled-mod list), --key (an empty list = no key city-states), --leader-values
     <run>/leader_values.json. --keep-all keeps every map's lite dir so a report can be built on demand."""
     name = "roll"
     title = "roll.py 批量引擎"
@@ -487,7 +488,7 @@ class RollEngine(LocalEngine):
         cmd += ["--gameplay-db", P["gameplay_db"], "--config-db", P["config_db"], "--no-snapshot"]
         if P.get("leader_values"):
             cmd += ["--leader-values", P["leader_values"]]
-        if spec.get("mod_list") is not None and (spec.get("post_mods") or "auto") == "auto":
+        if spec.get("mod_list") is not None:
             _write_json(os.path.join(d, "mod_list.json"), spec["mod_list"])
             cmd += ["--mod-list", os.path.join(d, "mod_list.json")]
         total = len(pairs) if pairs is not None else sd["count"]

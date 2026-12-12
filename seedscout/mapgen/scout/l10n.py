@@ -178,7 +178,10 @@ def parse_xml(path, default_lang="en_US"):
 
 
 # ------------------------------------------------------------------ build
-def _source_files():
+def _source_files(use_hid=True):
+    """(game files, Mods files, Workshop files). use_hid=False (vanilla profile: Harmony in Diversity not enabled):
+    the HID folder and its HD_* companions are read like Workshop items, i.e. they only fill tags nobody else
+    defined (HID renames base content, e.g. RESOURCE_STONE)."""
     e = env.current()
     GAME, MODS, WORKSHOP = e.require("game_dir"), e.get("mods_dir"), e.get("workshop_dir")
     files = []
@@ -203,6 +206,11 @@ def _source_files():
         # HID subscribed on the Workshop: its text overrides like the local copy does (not fill-only)
         mods += [p for p in ws if p.lower().startswith(hid)]
         ws = [p for p in ws if not p.lower().startswith(hid)]
+    if not use_hid:
+        hd = os.path.join(MODS or "", "HD_").lower()
+        off = [p for p in mods if p.lower().startswith(hid) or p.lower().startswith(hd)]
+        mods = [p for p in mods if p not in set(off)]
+        ws = ws + off
     return files, mods, ws
 
 
@@ -213,10 +221,11 @@ def _resolve(text, table, depth=0):
                   text)
 
 
-def build(db=None, out=CACHE, verbose=True):
+def build(db=None, out=CACHE, verbose=True, hid=True):
+    """hid=False: vanilla profile (see _source_files)."""
     db = db or default_db()
     text = {l: {} for l in LANGS}
-    game_files, mod_files, ws_files = _source_files()
+    game_files, mod_files, ws_files = _source_files(hid)
     nfiles = 0
     fill_only = set(ws_files)
     for p in game_files + mod_files + ws_files:
@@ -261,7 +270,7 @@ def build(db=None, out=CACHE, verbose=True):
                 if v is not None:
                     e[key] = _resolve(v, text[l]).strip()
             types[typ] = e
-    data = {"built": time.strftime("%Y-%m-%d %H:%M:%S"), "database": db, "files_with_text": nfiles,
+    data = {"built": time.strftime("%Y-%m-%d %H:%M:%S"), "database": db, "files_with_text": nfiles, "hid": bool(hid),
             "counts": {l: len(text[l]) for l in LANGS}, "types": types}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = "%s.%d.tmp" % (out, os.getpid())         # parallel workers may build at the same time
