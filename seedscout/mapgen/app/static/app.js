@@ -651,7 +651,7 @@ $("#run-resume").addEventListener("click", async () => { if (CUR) { try { await 
 $("#only-pass").addEventListener("change", renderRows);
 async function pollRun(reset) {
   clearTimeout(POLL);
-  if (!CUR) { $("#rows").innerHTML = ""; $("#run-head").innerHTML = ""; return; }
+  if (!CUR) { $("#rows").innerHTML = ""; $("#run-head").innerHTML = ""; renderErrBox(null); return; }
   const id = CUR;
   let j;
   try { j = await api(`/api/runs/${id}?since=${reset ? 0 : ROWS.length}`); } catch (e) { $("#run-prog").textContent = e.message; return; }
@@ -673,13 +673,67 @@ async function pollRun(reset) {
     <div class="muted">条件：${esc(r.filter_text || "-")}</div>`;
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;
-  $("#run-prog").innerHTML = `<b class="${r.status === "running" ? "warnc" : (r.status === "done" ? "ok" : "")}">${esc(STATUS_ZH[r.status] || r.status)}</b> · 完成 ${p.done}/${p.total} · 通过 <span class="ok">${p.passed}</span> · 跳过 ${p.skipped} · 出错 ${p.errors}` +
+  $("#run-prog").innerHTML = `<b class="${r.status === "running" ? "warnc" : (r.status === "done" ? "ok" : (r.status === "failed" ? "bad" : ""))}">${esc(STATUS_ZH[r.status] || r.status)}</b> · 完成 ${p.done}/${p.total} · 通过 <span class="ok">${p.passed}</span> · 跳过 ${p.skipped} · 出错 ${p.errors ? `<a class="bad errlink" data-goerr title="查看出错原因">${p.errors}</a>` : 0}` +
     (p.maps_per_min ? ` · ${p.maps_per_min} 张/分钟` : "") + eta + timingText(r, p);
+  renderErrBox(j);
   $("#run-stop").disabled = r.status !== "running";
   $("#run-resume").disabled = !(r.status === "stopped" || r.status === "interrupted" || r.status === "failed");
   if (j.rows.length || reset) renderRows();
   if (r.status === "running") POLL = setTimeout(() => pollRun(), 2000);
 }
+// ---- errors of a run: a box under the progress line with the most common reason (all reasons and the full texts
+// expandable and copyable), the failure of the whole run (roll.py died: exit code + roll.log tail) and 复制诊断信息
+let ERRBOX = {html: "", texts: []};
+const tagText = t => String(t || "").replace(/^m(-?\d+)_g(-?\d+)$/, "$1 / $2");
+function renderErrBox(j) {
+  const box = $("#run-err");
+  const es = j && j.progress.error_summary, f = j && j.run.failure;
+  if (!es && !f) { box.className = ""; box.innerHTML = ""; ERRBOX = {html: "", texts: []}; return; }
+  const texts = [];
+  const pre = t => { texts.push(t); return `<pre class="out">${esc(t)}</pre><button class="mini" data-errcopy="${texts.length - 1}">复制这段</button>`; };
+  let h = "";
+  if (f && !f.all_errors) h += `<div class="errhead">${esc(f.head)}</div><details><summary>查看完整信息（退出码说明和运行日志末尾）</summary>${pre(f.text)}</details>`;
+  if (es) {
+    const g = es.groups[0], many = es.kinds > 1;
+    h += `<div class="errhead">${f && f.all_errors ? `批次失败：全部 ${es.n} 张都出错` : `出错 ${es.n} 张`}${many ? `（${es.kinds} 种原因）` : ""}，${many ? `最常见的原因（${g.count} 张）` : "原因"}：<span class="errmsg">${esc(g.head)}</span></div>`;
+    if (many && es.latest.head !== g.head) h += `<div>最近出错的一张（${esc(tagText(es.latest.tag))}）：${esc(es.latest.head)}</div>`;
+    h += `<details><summary>查看完整错误信息${many ? `（按原因分组）` : ""}</summary>` +
+      es.groups.map(x => `<div class="errgrp"><b>${x.count} 张</b>：${esc(x.head)} <span class="muted">例如 ${x.tags.map(t => esc(tagText(t))).join("、")}</span>${pre(x.text)}</div>`).join("") +
+      (es.kinds > es.groups.length ? `<div class="muted">另有 ${es.kinds - es.groups.length} 种原因没有列出：点结果表里的“出错”查看每一张。</div>` : "") + "</details>";
+  }
+  h += `<div class="erract"><button id="run-diag" class="primary">复制诊断信息</button><span class="muted">反馈问题时把复制的文字发给作者：包含版本、系统、这一批的设置、环境摘要、错误原文和日志末尾（路径里的 Windows 用户名已换成 %USERPROFILE%）。点结果表里的“出错”可以看每一张的完整信息。</span></div>`;
+  if (h === ERRBOX.html) return;                      // unchanged: keep the expanded / collapsed state as it is
+  const open = $$("#run-err details").map(d => d.open);
+  box.className = "errbox"; box.innerHTML = h; ERRBOX = {html: h, texts};
+  $$("#run-err details").forEach((d, i) => { if (open[i]) d.open = true; });
+}
+async function copyDiag(run) {
+  if (!run) return;
+  try { const j = await api(`/api/runs/${encodeURIComponent(run)}/diag`); await copyText(j.text, "已复制诊断信息，可以粘贴发给作者"); }
+  catch (e) { toast("诊断信息生成失败：" + e.message); }
+}
+$("#run-err").addEventListener("click", e => {
+  const k = e.target.dataset.errcopy;
+  if (k !== undefined) { copyText(ERRBOX.texts[+k] || "", "已复制错误信息"); return; }
+  if (e.target.id === "run-diag") copyDiag(CUR);
+});
+$("#run-prog").addEventListener("click", e => {
+  if (!e.target.closest("[data-goerr]")) return;
+  const b = $("#run-err"); if (!b.firstElementChild) return;
+  const top = b.getBoundingClientRect().top + window.scrollY - $("header.top").offsetHeight - 14;
+  window.scrollTo({top: Math.max(0, top), behavior: "smooth"});
+  const d = b.querySelector("details:last-of-type"); if (d) d.open = true;
+});
+function showErr(tag) {
+  const r = ROWS.find(x => x.tag === tag); if (!r) return;
+  $("#errdlg-title").textContent = `出错：地图种子 ${r.map_seed} / 游戏种子 ${r.game_seed}`;
+  $("#errdlg-text").textContent = r.error || "（没有错误信息）";
+  $("#errdlg").classList.remove("hidden");
+}
+$("#errdlg-copy").addEventListener("click", () => copyText($("#errdlg-text").textContent, "已复制错误信息"));
+$("#errdlg-diag").addEventListener("click", () => copyDiag(CUR));
+$("#errdlg-close").addEventListener("click", () => $("#errdlg").classList.add("hidden"));
+$("#errdlg").addEventListener("click", e => { if (e.target.id === "errdlg") $("#errdlg").classList.add("hidden"); });
 // Average waiting time per generated map and per passing map. Rows written by the roller carry "wall" = wall clock
 // since the previous finished row (their sum is the real run time, also across stop / resume). Older rows only have
 // their own process time; with N workers side by side the wall time per map is about that divided by N.
@@ -754,11 +808,11 @@ function renderRows() {
   const body = rows.map((r, i) => {
     const m = r.metrics || {};
     const pair = `${r.map_seed} ${r.game_seed}`;
-    const st = {pass: '<span class="ok">通过</span>', fail: '<span class="bad">未通过</span>', skipped: '<span class="muted">跳过</span>', error: '<span class="bad">出错</span>'}[r.status] || esc(r.status);
+    const st = {pass: '<span class="ok">通过</span>', fail: '<span class="bad">未通过</span>', skipped: '<span class="muted">跳过</span>', error: '<span class="bad errlink" title="点击查看完整错误信息">出错</span>'}[r.status] || esc(r.status);
     const keys = (m.key_cs || []).map(x => `${x[0]}${x[1]}${x[2] ? "" : "海"}`).join("，") || "-";
-    const reason = r.status === "skipped" ? r.reason : r.status === "error" ? r.error : (r.fails || []).join("；");
+    const reason = r.status === "skipped" ? r.reason : r.status === "error" ? (r.error_head || r.error) : (r.fails || []).join("；");
     const clickable = r.status === "pass" || r.status === "fail";
-    return `<tr class="${clickable ? "r" : ""} ${r.status}" data-tag="${esc(r.tag)}">
+    return `<tr class="${clickable ? "r" : r.status === "error" ? "e" : ""} ${r.status}" data-tag="${esc(r.tag)}"${r.status === "error" ? ' title="点击查看完整错误信息"' : ""}>
       <td class="num">${i + 1}</td><td>${st}</td><td class="num">${dash(r.score)}</td>
       <td class="seed">${clickable ? `<button class="star${FAVKEYS.has(CUR + "/" + r.tag) ? " on" : ""}" data-star="${esc(r.tag)}" title="收藏">${FAVKEYS.has(CUR + "/" + r.tag) ? "★" : "☆"}</button> ` : ""}${esc(r.map_seed)} / ${esc(r.game_seed)} <button class="copy" data-copy="${esc(pair)}" title="复制“地图种子 游戏种子”">复制</button></td>
       <td>${esc(r.civ_zh || "-")}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</td><td>${esc(keys)}</td>
@@ -787,7 +841,9 @@ $("#rows").addEventListener("click", async e => {
   const th = e.target.closest("th");
   if (th && th.dataset.k) { SORT = {key: th.dataset.k, asc: SORT.key === th.dataset.k ? !SORT.asc : false}; renderRows(); return; }
   const tr = e.target.closest("tr.r");
-  if (tr) openDetail(CUR, tr.dataset.tag);
+  if (tr) { openDetail(CUR, tr.dataset.tag); return; }
+  const te = e.target.closest("tr.e");
+  if (te) showErr(te.dataset.tag);
 });
 let DETAIL = null;
 function openDetail(run, tag, title) {
@@ -812,7 +868,7 @@ $("#detail-share").addEventListener("click", async () => {
   catch (e) { toast(e.message); }
 });
 $("#detail-close").addEventListener("click", () => { $("#detail").classList.add("hidden"); $("#detail-frame").src = "about:blank"; });
-document.addEventListener("keydown", e => { if (e.key === "Escape") $("#detail-close").click(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { $("#detail-close").click(); $("#errdlg-close").click(); } });
 
 async function copyText(text, msg) {
   try { await navigator.clipboard.writeText(text); }
@@ -915,7 +971,7 @@ async function openFav(id, btn) {
         if (p.run.status !== "running") {
           const row = p.rows.find(r => r.tag === j.tag);
           btn.disabled = false; btn.textContent = "打开报告";
-          if (!row || !(row.status === "pass" || row.status === "fail")) { toast("重新生成失败：" + (row ? (row.error || row.reason || row.status) : p.run.status)); return; }
+          if (!row || !(row.status === "pass" || row.status === "fail")) { toast("重新生成失败：" + (row ? (row.error_head || row.error || row.reason || row.status) : ((p.run.failure && p.run.failure.head) || p.run.status))); return; }
           break;
         }
       }

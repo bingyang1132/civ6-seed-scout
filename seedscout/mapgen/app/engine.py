@@ -47,6 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import paths
 from paths import engine_env
+import procerr  # noqa: E402  (mapgen/procerr.py; paths put mapgen/ on sys.path)
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 RUN_ID_RX = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
@@ -123,6 +124,76 @@ class EngineError(Exception):
     pass
 
 
+def log_tail(path, lines=60, chars=6000):
+    """Last lines of a text log ('' when missing)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            n = f.tell()
+            f.seek(max(0, n - chars * 4))
+            t = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    t = "\n".join(t.splitlines()[-lines:])
+    return t[-chars:]
+
+
+def decorate_rows(rows):
+    """Error rows get a never-empty "error" and a one-line "error_head" (procerr.headline)."""
+    for r in rows:
+        if r.get("status") == "error":
+            if not str(r.get("error") or "").strip():
+                r["error"] = "（这一行没有记录错误信息）"
+            r["error_head"] = procerr.headline(r["error"])
+    return rows
+
+
+def latest_per_tag(rows):
+    """One row per map: a map generated again (errors retried on resume) keeps its first position, last content."""
+    pos, out = {}, []
+    for r in rows:
+        t = r.get("tag")
+        if t is not None and t in pos:
+            out[pos[t]] = r
+        else:
+            if t is not None:
+                pos[t] = len(out)
+            out.append(r)
+    return out
+
+
+def all_errors(st, rows):
+    """A finished run in which every generated map errored (no pass / fail row): shown as failed."""
+    return st == "done" and any(r.get("status") == "error" for r in rows) and \
+        not any(r.get("status") in ("pass", "fail") for r in rows)
+
+
+def derive_status(st, rows):
+    return "failed" if all_errors(st, rows) else st
+
+
+def error_summary(rows, max_groups=6, max_tags=5):
+    """Errors of a run grouped by headline, most common first (ties: first seen first), plus the latest one.
+    -> None when there is no error row."""
+    errs = [r for r in rows if r.get("status") == "error"]
+    if not errs:
+        return None
+    groups = {}
+    for r in errs:
+        h = r.get("error_head") or procerr.headline(r.get("error"))
+        g = groups.get(h)
+        if g is None:
+            g = groups[h] = {"head": h, "count": 0, "text": str(r.get("error") or ""), "tags": []}
+        g["count"] += 1
+        if len(g["tags"]) < max_tags:
+            g["tags"].append(r.get("tag"))
+    gl = sorted(groups.values(), key=lambda g: -g["count"])
+    last = errs[-1]
+    return {"n": len(errs), "kinds": len(gl), "groups": gl[:max_groups],
+            "latest": {"tag": last.get("tag"), "head": last.get("error_head") or procerr.headline(last.get("error")),
+                       "text": str(last.get("error") or "")}}
+
+
 def prepare_data(spec, run_dir):
     """Freeze the data of a new run: snapshot the DBs, resolve every location once, resolve LEADER_VALUES once.
     Updates spec["paths"] in place (gameplay_db / config_db -> the snapshot copies, "locations" = all fields,
@@ -166,8 +237,9 @@ def _leader_values_module(engine_dir):
 
 
 def child_environ(spec):
-    """Environment for every subprocess of a run: the run's frozen locations as AUTOCIV_* variables."""
-    e = dict(os.environ, PYTHONIOENCODING="utf-8")
+    """Environment for every subprocess of a run: the run's frozen locations as AUTOCIV_* variables.
+    PYTHONFAULTHANDLER: a native crash writes the Python stack to stderr, which ends up in the row's error text."""
+    e = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONFAULTHANDLER="1")
     for k, v in ((spec.get("paths") or {}).get("locations") or {}).items():
         if v and k in engine_env.ENV_VARS:
             e[engine_env.ENV_VARS[k]] = v
@@ -238,13 +310,14 @@ class LocalEngine:
     def poll(self, run_id, since=0):
         d = self._dir(run_id)
         meta = _read_json(os.path.join(d, "run.json")) or {}
-        rows = self._rows(d)
+        rows = decorate_rows(self._rows(d))
         st = self._status(run_id, d)
         total = len(meta.get("pairs") or [])
         done = len(rows)
         prog = {"total": total, "done": done, "passed": sum(1 for r in rows if r.get("status") == "pass"),
                 "skipped": sum(1 for r in rows if r.get("status") == "skipped"),
-                "errors": sum(1 for r in rows if r.get("status") == "error"), "maps_per_min": None, "eta_s": None}
+                "errors": sum(1 for r in rows if r.get("status") == "error"), "maps_per_min": None, "eta_s": None,
+                "error_summary": error_summary(rows)}
         r = self.active.get(run_id)
         if r and st == "running" and r.done_this_session:
             el = time.time() - r.t_start
@@ -252,8 +325,32 @@ class LocalEngine:
             prog["maps_per_min"] = round(rate, 2) if rate else None
             if rate:
                 prog["eta_s"] = int((total - done) / rate * 60)
-        return {"run": self._summary(run_id, meta, st, prog), "progress": prog, "rows": rows[since:],
-                "row_count": done}
+        every = all_errors(st, rows)
+        run = self._summary(run_id, meta, "failed" if every else st, prog)
+        if every:
+            g = prog["error_summary"]["groups"][0]
+            run["failure"] = {"code": None, "all_errors": True, "text": g["text"],
+                              "head": "批次失败：全部 %d 张都出错，%s（%d 张）：%s" % (
+                                  prog["errors"], "最常见的原因" if prog["error_summary"]["kinds"] > 1 else "原因",
+                                  g["count"], g["head"])}
+        elif st == "failed":
+            run["failure"] = self.failure(d)
+        return {"run": run, "progress": prog, "rows": rows[since:], "row_count": done}
+
+    def failure(self, d):
+        """Why a whole run failed: {"head", "text", "code"} (never empty texts)."""
+        s = _read_json(os.path.join(d, "state.json")) or {}
+        err = str(s.get("error") or "").strip()
+        return {"code": s.get("code"), "head": "批次失败：" + (procerr.headline(err) if err else "没有记录原因"),
+                "text": err or "（state.json 里没有记录原因）"}
+
+    def log_text(self, d, lines=60):
+        """Log tail for diagnostics: the per-map log (logs/<tag>.log) of the first map that failed."""
+        for r in self._rows(d):
+            if r.get("status") == "error" and TAG_RX.match(r.get("tag") or ""):
+                t = log_tail(os.path.join(d, "logs", r["tag"] + ".log"), lines)
+                return ("logs/%s.log:\n%s" % (r["tag"], t)) if t else ""
+        return ""
 
     def list_runs(self):
         out = []
@@ -271,11 +368,11 @@ class LocalEngine:
             rows = self._rows(d)
             prog = {"total": len(meta.get("pairs") or []), "done": len(rows),
                     "passed": sum(1 for r in rows if r.get("status") == "pass")}
-            out.append(self._summary(n, meta, self._status(n, d), prog))
+            out.append(self._summary(n, meta, derive_status(self._status(n, d), rows), prog))
         return out
 
     def _rows(self, d):
-        return _read_jsonl(os.path.join(d, "rows.jsonl"))
+        return latest_per_tag(_read_jsonl(os.path.join(d, "rows.jsonl")))
 
     def _map_dir(self, d, tag):
         return os.path.join(d, "maps", tag)
@@ -338,7 +435,8 @@ class LocalEngine:
         _write_json(os.path.join(d, "state.json"), s)
 
     def _launch(self, run_id, d, spec, pairs):
-        done = {r.get("tag") for r in _read_jsonl(os.path.join(d, "rows.jsonl"))}
+        # maps that errored are generated again (a resume retries them; the new row replaces the old one)
+        done = {r.get("tag") for r in self._rows(d) if r.get("status") != "error"}
         todo = [(m, g) for m, g in pairs if tag_of(m, g) not in done]
         r = _Run(run_id, d, spec, pairs)
         self._set_state(d, "running")
@@ -368,19 +466,28 @@ class LocalEngine:
                              env=child_environ(r.spec))
         with r.lock:
             r.procs.add(p)
+        timed_out = False
         try:
             out, _ = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             p.kill()
             out, _ = p.communicate()
-            out = (out or "") + "\n[timeout]"
+            timed_out = True
         finally:
             with r.lock:
                 r.procs.discard(p)
         # session.py prints one huge JSON line; keep the log small
-        log.write((out or "")[-4000:] + "\n[exit %s]\n" % p.returncode)
+        log.write((out or "")[-4000:] + ("\n[timeout]" if timed_out else "") + "\n[exit %s]\n" % p.returncode)
         log.flush()
-        return p.returncode, out or ""
+        return p.returncode, out or "", timed_out
+
+    @staticmethod
+    def _step_error(step, rc, out, timed_out, timeout):
+        """EngineError for a subprocess step that gave no result: exit code explained, output tail, never empty
+        (stderr is merged into stdout here)."""
+        if timed_out:
+            return EngineError(procerr.timeout_text(timeout, out, "", who=step + " "))
+        return EngineError(procerr.failure_text(rc, out, "", who=step + " "))
 
     def _one(self, r, m, g):
         if r.stop_flag.is_set():
@@ -406,11 +513,11 @@ class LocalEngine:
                     cmd += ["--config-db", P["config_db"]]
                 if P.get("leader_values"):
                     cmd += ["--leader-values", P["leader_values"]]
-                rc, out = self._run_cmd(r, cmd, log, 120)
+                rc, out, to = self._run_cmd(r, cmd, log, 120)
                 if r.stop_flag.is_set():
                     return
                 if rc != 0 or not os.path.isfile(players):
-                    raise EngineError("resolve_players 失败：" + out[-300:])
+                    raise self._step_error("resolve_players", rc, out, to, 120)
                 pj = _read_json(players) or {}
                 ocean = set(sp.get("ocean_start_leaders") or [])
                 row["human_leader"] = (pj.get("majors") or [{}])[0].get("leader")
@@ -424,24 +531,24 @@ class LocalEngine:
                     cmd += ["--mod-list", os.path.join(r.dir, "mod_list.json")]
                 if sp.get("map_options"):              # non-default advanced-setup options (validated ints)
                     cmd += ["--map-options", map_options_arg(sp["map_options"])]
-                rc, out = self._run_cmd(r, cmd, log, 1800)
+                rc, out, to = self._run_cmd(r, cmd, log, 1800)
                 if r.stop_flag.is_set():
                     return
                 meta = _read_json(os.path.join(mdir, "meta.json"))
                 if rc != 0 or not meta:
-                    raise EngineError("session.py 失败：" + out[-500:])
+                    raise self._step_error("session.py", rc, out, to, 1800)
                 res = meta.get("result") or {}
                 if res.get("error"):
-                    raise EngineError("地图生成出错：" + str(res["error"])[-500:])
+                    raise EngineError("地图生成出错：" + procerr.headline(res["error"]) + "\n" + str(res["error"])[-2000:])
                 rowp = os.path.join(mdir, "row.json")
                 cmd = [py, os.path.join(paths.APP_DIR, "scout_job.py"), "evaluate", "--engine-dir", eng,
                        "--map", mdir, "--filter", os.path.join(r.dir, "filter.json"), "--out", rowp]
-                rc, out = self._run_cmd(r, cmd, log, 600)
+                rc, out, to = self._run_cmd(r, cmd, log, 600)
                 if r.stop_flag.is_set():
                     return
                 ev = _read_json(rowp)
                 if rc != 0 or not ev:
-                    raise EngineError("scout 分析失败：" + out[-500:])
+                    raise self._step_error("scout 分析", rc, out, to, 600)
                 row.update(ev)
                 row["status"] = "pass" if ev.get("pass") else "fail"
                 row["gen_seconds"] = res.get("seconds")
@@ -450,7 +557,11 @@ class LocalEngine:
             except Exception as e:  # noqa: BLE001
                 if r.stop_flag.is_set():
                     return
-                row.update(status="error", error="%s: %s" % (type(e).__name__, e))
+                if isinstance(e, EngineError):
+                    row.update(status="error", error=str(e) or "EngineError（没有错误信息）")
+                else:
+                    import traceback
+                    row.update(status="error", error="%s: %s\n%s" % (type(e).__name__, e, traceback.format_exc()[-1500:]))
             finally:
                 if r.stop_flag.is_set() and "status" not in row:
                     return
@@ -525,7 +636,10 @@ class RollEngine(LocalEngine):
         meta = _read_json(os.path.join(d, "run.json")) or {}
         if meta.get("engine") != self.name or not meta.get("cmd"):
             raise EngineError("这个批次不是 roll.py 引擎创建的")
-        self._spawn(run_id, d, meta["cmd"], meta.get("spec"))
+        cmd = list(meta["cmd"])
+        if "--retry-errors" not in cmd:          # a resume also generates the maps that errored again
+            cmd.append("--retry-errors")
+        self._spawn(run_id, d, cmd, meta.get("spec"))
 
     def _spawn(self, run_id, d, cmd, spec=None):
         r = _Run(run_id, d, spec, [])
@@ -534,12 +648,18 @@ class RollEngine(LocalEngine):
         p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(cmd[1]),
                              creationflags=CREATE_NO_WINDOW, env=child_environ(spec or {}))
         r.procs.add(p)
-        start_rows = len(self._rows(d))
+        start_rows = len(_read_jsonl(os.path.join(d, "results.jsonl")))
 
         def wait():
             rc = p.wait()
             log.close()
-            self._set_state(d, "stopped" if r.stop_flag.is_set() else ("done" if rc == 0 else "failed"), code=rc)
+            if r.stop_flag.is_set() and getattr(r, "stop_rows", None) is not None:
+                self._drop_stop_errors(d, r.stop_rows)
+            st = "stopped" if r.stop_flag.is_set() else ("done" if rc == 0 else "failed")
+            kw = {"code": rc}
+            if st == "failed":
+                kw["reason"] = "roll.py 意外退出，" + procerr.describe_exit(rc)[0]
+            self._set_state(d, st, **kw)
         r.thread = threading.Thread(target=wait, daemon=True)
         r.rows_at_start = start_rows
         with self._lock:
@@ -550,6 +670,12 @@ class RollEngine(LocalEngine):
         r = self.active.get(run_id)
         if not r:
             return False
+        # rows written from now on by the dying roll.py for its killed workers ("worker rc=1") are not results
+        try:
+            with open(os.path.join(r.dir, "results.jsonl"), encoding="utf-8") as f:
+                r.stop_rows = sum(1 for ln in f if ln.strip())      # same count as _drop_stop_errors
+        except OSError:
+            r.stop_rows = 0
         r.stop_flag.set()
         for p in list(r.procs):
             if sys.platform == "win32":   # roll.py has worker children: kill the whole tree
@@ -559,11 +685,40 @@ class RollEngine(LocalEngine):
                 p.kill()
         return True
 
+    @staticmethod
+    def _drop_stop_errors(d, n0):
+        """After Stop: remove the error rows roll.py wrote after the first n0 rows (workers killed by the stop),
+        so they are not shown as 出错 and are generated again on resume. roll.py has exited at this point."""
+        p = os.path.join(d, "results.jsonl")
+        try:
+            with open(p, encoding="utf-8") as f:
+                lines = [ln for ln in f.read().splitlines() if ln.strip()]
+        except OSError:
+            return 0
+        keep, dropped = [], 0
+        for k, ln in enumerate(lines):
+            if k >= n0:
+                try:
+                    if json.loads(ln).get("status") == "error":
+                        dropped += 1
+                        continue
+                except ValueError:
+                    pass
+            keep.append(ln)
+        if dropped:
+            try:
+                with open(p + ".tmp", "w", encoding="utf-8") as f:
+                    f.write("".join(ln + "\n" for ln in keep))
+                os.replace(p + ".tmp", p)
+            except OSError:
+                return 0
+        return dropped
+
     def poll(self, run_id, since=0):
         out = LocalEngine.poll(self, run_id, since)
         r = self.active.get(run_id)
         if r and out["run"]["status"] == "running":
-            n = out["row_count"] - getattr(r, "rows_at_start", 0)
+            n = len(_read_jsonl(os.path.join(r.dir, "results.jsonl"))) - getattr(r, "rows_at_start", 0)
             el = time.time() - r.t_start
             if n > 0 and el > 0:
                 rate = n / el * 60
@@ -586,7 +741,27 @@ class RollEngine(LocalEngine):
                          "rules": x.get("rules")})        # per-rule results (filters.evaluate); probes stay on disk
             if isinstance(x.get("postpass"), list):          # post-mapgen scripts that ran (roll.py rows)
                 rows[-1]["postpass"] = x["postpass"]
-        return rows
+        return latest_per_tag(rows)
+
+    def failure(self, d):
+        """roll.py itself died: exit code explained + the tail of roll.log (its stdout / stderr)."""
+        s = _read_json(os.path.join(d, "state.json")) or {}
+        rc, long_ = s.get("code"), ""
+        if rc is None:
+            head = "批次失败：roll.py 没有正常结束（没有记录退出码）"
+        else:
+            short, long_ = procerr.describe_exit(rc)
+            head = "批次失败：roll.py 意外退出，%s" % short
+        tail = log_tail(os.path.join(d, "roll.log"), 40)
+        last = procerr.headline(tail) if "Traceback (most recent call last)" in tail else ""
+        if last:
+            head += "；" + last
+        text = head + ("\n" + long_ if long_ else "") + "\n--- roll.log 最后 40 行 ---\n" + \
+            (tail or "（roll.log 是空的：roll.py 没有输出任何内容就退出了）")
+        return {"code": rc, "head": head, "text": text}
+
+    def log_text(self, d, lines=60):
+        return log_tail(os.path.join(d, "roll.log"), lines)
 
     def _map_dir(self, d, tag):
         for r in self._rows(d):
@@ -626,6 +801,10 @@ class Engines:
         cur = self.roll if self.choice == "roll" else self.local
         self.name, self.title = cur.name, cur.title
 
+    def engine_for(self, run_id):
+        """The engine object that owns a run (diagnostics)."""
+        return self._for(run_id)
+
     def _for(self, run_id):
         d = self.local._dir(run_id)
         meta = _read_json(os.path.join(d, "run.json")) or {}
@@ -653,7 +832,7 @@ class Engines:
                 d = os.path.join(self.local.runs_dir, r["id"])
                 rows = self.roll._rows(d)
                 r["progress"].update(done=len(rows), passed=sum(1 for x in rows if x.get("status") == "pass"))
-                r["status"] = self.roll._status(r["id"], d)
+                r["status"] = derive_status(self.roll._status(r["id"], d), rows)
             out.append(r)
         return out
 

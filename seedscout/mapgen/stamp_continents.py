@@ -542,7 +542,7 @@ if __name__ == "__main__":
     import sqlite3
 
     import env
-    DB = "file:%s?mode=ro" % env.current().require("gameplay_db")
+    DB = env.ro_uri(env.current().require("gameplay_db"))
 
     class StubGameInfo:
         def __init__(self):

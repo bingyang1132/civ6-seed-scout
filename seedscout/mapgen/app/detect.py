@@ -93,7 +93,7 @@ def check_user_dir(p):
 
 def _sqlite_tables(p):
     try:
-        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+        con = engine_env.connect_ro(p)
         try:
             return {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
         finally:
@@ -140,7 +140,7 @@ def is_gs_ruleset(p):
     if not p or not os.path.isfile(p) or not set(GS_TABLES) <= _sqlite_tables(p):
         return False
     try:
-        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+        con = engine_env.connect_ro(p)
         try:
             return con.execute("select 1 from GameCapabilities where GameCapability=?", (GS_CAPABILITY,)).fetchone() is not None
         finally:
@@ -291,7 +291,7 @@ def enabled_mods(mods_sqlite):
     if not mods_sqlite or not os.path.isfile(mods_sqlite):
         return None
     try:
-        con = sqlite3.connect("file:%s?mode=ro" % mods_sqlite, uri=True)
+        con = engine_env.connect_ro(mods_sqlite)
         try:
             g = con.execute("select ModGroupRowId, Name from ModGroups where Selected=1 order by SortIndex limit 1").fetchone()
             if not g:

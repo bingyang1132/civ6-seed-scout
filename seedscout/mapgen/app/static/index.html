@@ -126,6 +126,7 @@
   <div id="run-rulestats"></div>
   <div class="progress"><div id="pbar"></div></div>
   <div id="run-prog" class="muted"></div>
+  <div id="run-err"></div>
   <div id="rows-wrap"><table id="rows" class="rows"></table></div>
 </section>
 
@@ -175,6 +176,12 @@
 <div id="detail" class="overlay hidden">
   <div class="ovbar"><b id="detail-title"></b> <a id="detail-open" target="_blank" rel="noopener">在新标签页打开</a> <button id="detail-star">☆ 收藏</button> <button id="detail-share">复制分享码</button> <button id="detail-close">关闭 ✕</button></div>
   <iframe id="detail-frame" title="地图详情"></iframe>
+</div>
+<div id="errdlg" class="dlg hidden" role="dialog" aria-modal="true" aria-labelledby="errdlg-title">
+  <div class="dlgbox">
+    <div class="ovbar"><b id="errdlg-title">错误信息</b> <button id="errdlg-copy">复制这段</button> <button id="errdlg-diag">复制诊断信息</button> <button id="errdlg-close">关闭 ✕</button></div>
+    <pre id="errdlg-text" class="out"></pre>
+  </div>
 </div>
 <div id="toast" class="toast hidden"></div>
 <div id="picker" class="picker hidden"><input id="picker-q" placeholder="搜索（中文名或类型名）" autocomplete="off"><div id="picker-list"></div></div>

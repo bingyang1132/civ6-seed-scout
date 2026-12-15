@@ -52,7 +52,7 @@ def __getattr__(name):            # old module constants, now resolved at use ti
 
 def _cfg_default_city_states(size):
     try:
-        c = sqlite3.connect(f"file:{env.current().require('config_db')}?mode=ro", uri=True)
+        c = env.connect_ro(env.current().require('config_db'))
         r = c.execute("select DefaultCityStates from MapSizes where Domain='StandardMapSizes' and MapSizeType=?",
                       (size,)).fetchone()
         return int(r[0]) if r else None

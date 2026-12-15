@@ -205,9 +205,36 @@ def _peak_mb():
         return None
 
 
+def _test_failure_hook():
+    """AUTOCIV_TEST_FAIL_WORKER=crash|raise|silent|dllexit|hang: make every worker fail on purpose (tests of the
+    error reporting only). Inert unless the variable is set."""
+    mode = os.environ.get("AUTOCIV_TEST_FAIL_WORKER")
+    if not mode:
+        return
+    if mode == "crash":                       # native access violation (faulthandler writes the Python stack)
+        import ctypes
+        if sys.platform == "win32":           # no Windows error-report dialog for this deliberate crash
+            ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
+        ctypes.c_int.from_address(0).value   # plain NULL read (ctypes guards only foreign calls)
+    elif mode == "hang":
+        time.sleep(3600)
+    elif mode == "raise":
+        raise RuntimeError("AUTOCIV_TEST_FAIL_WORKER=raise: test exception")
+    elif mode == "silent":                    # exit without any output
+        os._exit(1)
+    elif mode == "dllexit":                   # silent exit with the code of a missing DLL
+        os._exit(-1073741515)
+
+
 def worker_main():
+    import faulthandler
+    try:                                      # a native crash leaves the Python stack in stderr (run_job keeps it)
+        faulthandler.enable(all_threads=True)
+    except (RuntimeError, ValueError, OSError, AttributeError):
+        pass
     job = json.loads(sys.stdin.read())
     try:
+        _test_failure_hook()
         row = work(job)
     except Exception:  # noqa: BLE001
         import traceback
@@ -230,7 +257,8 @@ def load_results(path):
 
 
 def ocean_start_leaders(db):
-    c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    import env
+    c = env.connect_ro(db)
     try:
         return {r[0] for r in c.execute("select LeaderType from Leaders_XP2 where OceanStart = 1")}
     except sqlite3.Error:
@@ -274,24 +302,48 @@ def make_pairs(a, rng):
     return [(s32(g + 1), g) for g in gs]
 
 
+def _procerr():
+    try:
+        import procerr
+        return procerr
+    except ImportError:                       # procerr.py missing next to roll.py: minimal texts
+        return None
+
+
+def _as_text(b):
+    if b is None:
+        return ""
+    return b.decode("utf-8", "replace") if isinstance(b, bytes) else str(b)
+
+
 def run_job(job, timeout):
     t0 = time.time()
+    pe = _procerr()
     try:
         env = dict(job.get("_environ") or os.environ, PYTHONIOENCODING="utf-8")
         # mapgen uses no BLAS; OpenBLAS would commit ~0.5 GB of per-thread buffers per worker (PERF.md)
         for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
             env.setdefault(k, "1")
-        job ={k: v for k, v in job.items() if k != "_environ"}
+        job = {k: v for k, v in job.items() if k != "_environ"}
         p = subprocess.run([sys.executable, os.path.abspath(__file__), "_worker"], input=json.dumps(job),
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                            cwd=HERE, env=env)
-        out = p.stdout
+        out = p.stdout or ""
         k = out.rfind("ROLLRESULT ")
+        err = None
         if k >= 0:
-            return json.loads(out[k + len("ROLLRESULT "):].strip().splitlines()[0])
-        err = f"worker rc={p.returncode}: " + (p.stderr or out)[-1500:]
-    except subprocess.TimeoutExpired:
-        err = f"timeout after {timeout} s"
+            try:
+                return json.loads(out[k + len("ROLLRESULT "):].strip().splitlines()[0])
+            except (ValueError, IndexError) as ex:
+                err = "工作进程的结果无法解析（%s）\n%s" % (ex, out[k:][:1500])
+        if err is None:
+            err = pe.failure_text(p.returncode, out, p.stderr) if pe else \
+                "worker rc=%s: %s" % (p.returncode, ((p.stderr or out)[-3000:] or "(no output)"))
+    except subprocess.TimeoutExpired as ex:
+        err = pe.timeout_text(timeout, _as_text(ex.stdout), _as_text(ex.stderr)) if pe else \
+            f"timeout after {timeout} s"
+    except Exception as ex:  # noqa: BLE001  (e.g. the worker cannot be started: one error row, the batch goes on)
+        err = "无法启动工作进程：%s: %s" % (type(ex).__name__, ex)
     row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
     if job.get("map_options"):
         row["map_options"] = dict(job["map_options"])
@@ -396,6 +448,13 @@ def main():
             st_.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
+    import faulthandler
+    try:
+        faulthandler.enable(all_threads=True)
+    except (RuntimeError, ValueError, OSError, AttributeError):
+        pass
+    if os.environ.get("AUTOCIV_TEST_FAIL_WORKER") == "driver":     # tests of the error reporting only
+        raise RuntimeError("AUTOCIV_TEST_FAIL_WORKER=driver: test failure of roll.py itself")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--script", default="Rivers.lua", help="Rivers.lua / Great_Steppe.lua / MOD:x.lua / XP2:x.lua")
     ap.add_argument("--size", default="huge", help="huge / standard / small / MAPSIZE_*")
@@ -537,8 +596,13 @@ def main():
                     gen_seconds.append(row.get("total_s") or 0)
                 k = sum(n_new.values())
                 msg = {"pass": "PASS", "fail": "----", "skipped": "SKIP", "error": "ERR "}[row["status"]]
-                extra = (row.get("skip_reason") or (row.get("error") or "")[:120] if row["status"] in
-                         ("skipped", "error") else f"score {row.get('score')} {';'.join(row.get('fails') or [])}")
+                if row["status"] == "skipped":
+                    extra = row.get("skip_reason") or ""
+                elif row["status"] == "error":
+                    pe = _procerr()
+                    extra = pe.headline(row.get("error")) if pe else str(row.get("error") or "")[:120]
+                else:
+                    extra = f"score {row.get('score')} {';'.join(row.get('fails') or [])}"
                 el = time.time() - t_start
                 print(f"[{k}/{len(jobs) + len(skipped)}] {msg} map {row['map_seed']} game {row['game_seed']} "
                       f"{extra}  ({row.get('total_s', 0)} s; {60 * (n_new['pass'] + n_new['fail']) / el:.1f} maps/min)",

@@ -93,7 +93,7 @@ class GameInfoDB:
     def __init__(self, ruleset="hd", cache=None):
         cache = cache or ruleset_db(ruleset)
         self.path = cache
-        src = sqlite3.connect("file:" + cache + "?mode=ro", uri=True)
+        src = env.connect_ro(cache)
         self.db = sqlite3.connect(":memory:")
         src.backup(self.db)
         src.close()

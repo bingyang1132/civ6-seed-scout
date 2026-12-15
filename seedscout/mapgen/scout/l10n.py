@@ -256,7 +256,7 @@ def build(db=None, out=CACHE, verbose=True, hid=True):
                     text[lang].setdefault(tag, t)
                 else:
                     text[lang][tag] = t
-    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    con = env.connect_ro(db)
     types = {}
     for tbl, (tc, nc) in NAME_TABLES.items():
         try:

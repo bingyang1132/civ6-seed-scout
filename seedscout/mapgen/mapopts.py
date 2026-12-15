@@ -105,7 +105,8 @@ def format_map_options(opts):
 
 # ------------------------------------------------------------------ catalog
 def _ro(path):
-    return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    import env               # mapgen/env.py (same directory)
+    return env.connect_ro(path)
 
 
 def _xml_tables(path, tables):

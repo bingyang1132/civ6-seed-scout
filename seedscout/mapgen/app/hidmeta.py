@@ -19,6 +19,8 @@ import hashlib
 import os
 import re
 import sqlite3
+
+from paths import engine_env  # mapgen/env.py (paths puts mapgen/ on sys.path)
 import sys
 
 _FP_CACHE = {}
@@ -26,7 +28,7 @@ _LIST_CACHE = {}
 
 
 def _ro(path):
-    return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    return engine_env.connect_ro(path)
 
 
 def fingerprint(gameplay_db):

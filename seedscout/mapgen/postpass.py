@@ -27,7 +27,6 @@ enabled (or, without a mod list, present on disk) they are listed in meta.json["
 import json
 import os
 import re
-import sqlite3
 
 import sys
 
@@ -451,7 +450,7 @@ class PostPass:
         def db_query(sql, *args):
             # DB.Query (gameplay context): rows of the gameplay database as tables keyed by column name.
             # [I] 1-based array in SQLite result order; INTEGER/REAL -> number, TEXT -> string, NULL -> absent.
-            db = sqlite3.connect("file:" + gi.path + "?mode=ro", uri=True)
+            db = env.connect_ro(gi.path)
             try:
                 cur = db.execute(sql, [a for a in args])
                 cols = [c[0] for c in cur.description]

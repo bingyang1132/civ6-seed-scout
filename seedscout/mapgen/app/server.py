@@ -28,6 +28,7 @@ if HERE not in sys.path:
 
 import config  # noqa: E402
 import detect  # noqa: E402
+import diag  # noqa: E402
 import engine as engine_mod  # noqa: E402
 import favorites as fav  # noqa: E402
 import filterspec  # noqa: E402
@@ -37,7 +38,7 @@ import paths  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import validate  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -294,7 +295,7 @@ class App:
                 rows.append(x)
         else:
             rows = engine_mod._read_jsonl(os.path.join(d, "rows.jsonl"))
-        return meta, rows
+        return meta, engine_mod.latest_per_tag(rows)
 
     def trial(self, req, run_ids=None, max_maps=50000):
         """试算: evaluate the request's rules on the stored probes of earlier runs (same script + size unless run
@@ -367,6 +368,20 @@ class App:
         if not st["n"]:
             return None
         return {"stats": st, "texts": filterspec.rule_texts(spec, self.list_names()), "rules": spec["rules"]}
+
+    def diagnostics(self, run_id):
+        """复制诊断信息 text of one run (diag.run_report; no Windows user name in paths)."""
+        eng = self.get_engine()
+        out = eng.poll(run_id, 0)
+        own = eng.engine_for(run_id)
+        d = self.run_dir(run_id)
+        meta = engine_mod._read_json(os.path.join(d, "run.json")) or {}
+        failure = (out.get("run") or {}).get("failure")
+        try:
+            env = self.env()
+        except Exception as e:  # noqa: BLE001  (the report must still come out)
+            env = {"warnings": ["环境检测出错：%s: %s" % (type(e).__name__, e)]}
+        return diag.run_report(VERSION, own.name, out, meta, env, failure=failure, log_text=own.log_text(d))
 
     def save_cfg(self):
         config.save(self.cfg)
@@ -696,6 +711,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, m)
         if u.path == "/api/runs":
             return self._send(200, {"runs": A.get_engine().list_runs()})
+        if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "diag":
+            return self._send(200, {"text": A.diagnostics(parts[2])})
         if len(parts) == 3 and parts[:2] == ["api", "runs"]:
             since = max(0, int((q.get("since") or ["0"])[0] or 0))
             out = A.get_engine().poll(parts[2], 0)

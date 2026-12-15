@@ -31,7 +31,6 @@ import ctypes
 import functools
 import json
 import os
-import sqlite3
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,7 +46,7 @@ RANDOM_ENTRIES = ["RANDOM", "RANDOM_POOL1", "RANDOM_POOL2"]
 
 def db_leaders(gameplay_db):
     """[(leader, civ)] of every full civ leader (GetAllPossibleLeaders order = Leaders.rowid)."""
-    c = sqlite3.connect("file:%s?mode=ro" % gameplay_db, uri=True)
+    c = _envmod.connect_ro(gameplay_db)
     try:
         rows = c.execute(
             "select L.LeaderType, CL.CivilizationType, L.Name from Leaders as L inner join CivilizationLeaders AS CL "
@@ -134,7 +133,7 @@ def _names(tags, language, e):
     miss = [t for t in tags if t not in out]
     loc = e.localization_db()
     if miss and loc and os.path.isfile(loc):
-        c = sqlite3.connect("file:%s?mode=ro" % loc, uri=True)
+        c = _envmod.connect_ro(loc)
         try:
             for lang in (language, "en_US"):
                 q = "select Tag, Text from LocalizedText where Language=? and Tag in (%s)" % ",".join("?" * len(miss))

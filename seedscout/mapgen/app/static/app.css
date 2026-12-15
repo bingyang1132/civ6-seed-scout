@@ -148,3 +148,16 @@ td, th { padding: 4px 8px; }
 .optsbox summary { cursor: pointer; }
 .optsbox .nondef { background: #fff3c4; }
 .opttag { background: #b5651d; color: #fff; border-radius: 3px; padding: 0 5px; font-size: 13px; font-weight: bold; margin-left: 4px; }
+/* errors of a run: summary box under the progress line, full text in a dialog */
+.errbox { background: #fdf0f0; border-left: 4px solid var(--bad); padding: 6px 12px; margin: 6px 0; font-size: 15px; max-width: 1480px; }
+.errbox .errhead { color: var(--bad); font-weight: bold; }
+.errbox .errhead .errmsg { color: var(--ink); font-weight: bold; }
+.errbox details { margin: 4px 0; } .errbox summary { cursor: pointer; }
+.errbox .errgrp { margin: 6px 0 2px; } .errbox pre.out { max-height: 260px; margin: 3px 0; }
+.errbox .erract { margin-top: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+table.rows tr.e:hover td { background: #fbeeee; cursor: pointer; }
+table.rows .errlink { text-decoration: underline dotted; cursor: pointer; }
+.dlg { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 25; display: flex; align-items: center; justify-content: center; }
+.dlgbox { background: #fff; width: min(1000px, 94vw); max-height: 84vh; display: flex; flex-direction: column; border-radius: 6px; overflow: hidden; box-shadow: 0 4px 18px rgba(0,0,0,.3); }
+.dlgbox .ovbar button#errdlg-diag, .dlgbox .ovbar button#errdlg-close { margin-left: 0; }
+.dlgbox pre.out { margin: 0; max-height: none; flex: 1; overflow: auto; border: 0; }

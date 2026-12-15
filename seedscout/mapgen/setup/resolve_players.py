@@ -27,7 +27,6 @@ import argparse
 import glob
 import json
 import os
-import sqlite3
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,7 +80,7 @@ class Data:
     """Gameplay-database facts used by the resolver (read-only)."""
 
     def __init__(self, db_path):
-        c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        c = env.connect_ro(db_path)
         self.civs_of_leader = {}
         for leader, civ in c.execute("select LeaderType, CivilizationType from CivilizationLeaders order by rowid"):
             self.civs_of_leader.setdefault(leader, []).append(civ)
@@ -209,7 +208,7 @@ def resolve(game_seed, majors, city_state_count, data, leader_values, excluded=(
 
 
 def _map_defaults(size, config_db):
-    c = sqlite3.connect(f"file:{config_db}?mode=ro", uri=True)
+    c = env.connect_ro(config_db)
     r = c.execute("select DefaultPlayers, DefaultCityStates from MapSizes where Domain='StandardMapSizes' and "
                   "MapSizeType=?", (size,)).fetchone()
     if not r:

@@ -500,11 +500,23 @@ def db_info(path):
     return info
 
 
+def ro_uri(path):
+    """'file:<path>?mode=ro' for sqlite3.connect(..., uri=True). The characters that are special in a URI
+    (% ? #) are escaped: a home, user or game folder may contain them (C:/Users/A#B/...)."""
+    p = os.fspath(path).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    return "file:%s?mode=ro" % p
+
+
+def connect_ro(path, **kw):
+    """Read-only sqlite connection to a file path (ro_uri)."""
+    return sqlite3.connect(ro_uri(path), uri=True, **kw)
+
+
 def _backup(src, dst):
     tmp = dst + ".tmp"
     if os.path.exists(tmp):
         os.remove(tmp)
-    s = sqlite3.connect("file:%s?mode=ro" % src.replace("?", "%3f").replace("#", "%23"), uri=True)
+    s = connect_ro(src)
     d = sqlite3.connect(tmp)
     try:
         s.backup(d)

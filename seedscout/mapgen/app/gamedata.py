@@ -16,6 +16,8 @@ import glob
 import os
 import re
 import sqlite3
+
+from paths import engine_env  # mapgen/env.py (paths puts mapgen/ on sys.path)
 import xml.etree.ElementTree as ET
 
 HID_FOLDER = "Civ6HarmonyInDiversity"
@@ -34,7 +36,7 @@ DEFAULT_PLAYERS = {"MAPSIZE_DUEL": 2, "MAPSIZE_TINY": 4, "MAPSIZE_SMALL": 6, "MA
 
 
 def _ro(path):
-    return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    return engine_env.connect_ro(path)
 
 
 def _hid_texts(hid_dir):

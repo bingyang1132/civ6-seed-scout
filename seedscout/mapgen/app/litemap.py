@@ -7,7 +7,6 @@ The lite grid stores GameInfo indices (int32, -1 = none). GameInfo Index = 0-bas
 """
 import json
 import os
-import sqlite3
 
 import numpy as np
 
@@ -22,7 +21,8 @@ def index_names(db):
     """{grid key: [type name by Index]} for a gameplay DB (cached per path)."""
     key = os.path.normcase(os.path.abspath(db))
     if key not in _name_cache:
-        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        from paths import engine_env      # mapgen/env.py
+        con = engine_env.connect_ro(db)
         try:
             _name_cache[key] = {k: [r[0] for r in con.execute('SELECT "%s" FROM "%s" ORDER BY rowid' % (col, t))]
                                 for k, (t, col) in _TABLES.items()}

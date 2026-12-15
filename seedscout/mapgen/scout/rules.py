@@ -3,6 +3,16 @@ import glob
 import os
 import sqlite3
 
+
+def _connect_ro(db):
+    """Read-only connection with a URI-escaped path (mapgen/env.py connect_ro: '#', '%', '?' in folder names)."""
+    import sys
+    mg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if mg not in sys.path:
+        sys.path.append(mg)
+    import env
+    return env.connect_ro(db)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 YIELDS = ("YIELD_FOOD", "YIELD_PRODUCTION", "YIELD_GOLD", "YIELD_SCIENCE", "YIELD_CULTURE", "YIELD_FAITH")
 YIELD_ZH = {"YIELD_FOOD": "粮", "YIELD_PRODUCTION": "锤", "YIELD_GOLD": "金", "YIELD_SCIENCE": "科",
@@ -32,7 +42,7 @@ class Rules:
 
     def __init__(self, db):
         self.db = db
-        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        con = _connect_ro(db)
         con.row_factory = sqlite3.Row
         q = lambda s: [dict(r) for r in con.execute(s)]
         self.terrains = {r["TerrainType"]: r for r in q("SELECT * FROM Terrains")}

@@ -46,6 +46,20 @@ def __getattr__(name):            # old module constants, now resolved at use ti
 class BuildMismatch(RuntimeError):
     pass
 
+
+class SystemFunctionModified(RuntimeError):
+    """kernel32!GetProcAddress does not start with the expected bytes: something (usually security software)
+    has already hooked it, so it cannot be redirected safely."""
+
+
+def _stage(msg):
+    """Stage marker on stderr: when a worker is killed while loading, its stderr tail shows where it stopped."""
+    try:
+        sys.stderr.write("[gamecore] %s\n" % msg)
+        sys.stderr.flush()
+    except (OSError, ValueError, AttributeError):
+        pass
+
 # ---- entry points: offsets from the DLL image base (supported game build only) ----------
 OFF_RANDOM_GET = 0x5FA070        # random number draw (this, max, label)
 OFF_RANDOM_CTOR = 0x5F9F10       # random generator constructor
@@ -152,9 +166,17 @@ class GameCore:
         self.hook_addr = hook_addr
         jmp = b"\xff\x25\x00\x00\x00\x00" + struct.pack("<Q", hook_addr)
         orig = ctypes.string_at(k32_gpa, len(jmp))
-        assert orig[:4] == b"\x4c\x8b\x04\x24" and orig[11:14] == b"\xcc\xcc\xcc", orig.hex()
+        if not (orig[:4] == b"\x4c\x8b\x04\x24" and orig[11:14] == b"\xcc\xcc\xcc"):
+            raise SystemFunctionModified(
+                "系统函数 kernel32!GetProcAddress 已经被其他程序修改过（开头字节 %s），最可能是安全软件"
+                "（360、火绒或其他杀毒软件）注入的钩子，刷图器无法安全地加载游戏的 GameCore。请把刷图器所在的文件夹"
+                "（以及它用的 Python）加入安全软件的信任区 / 白名单后重试。 / kernel32!GetProcAddress was already "
+                "modified by another program (first bytes %s), most likely security software; add the tool folder "
+                "to its trust list." % (orig.hex(), orig.hex()))
+        _stage("patching GetProcAddress")
         _write_mem(k32_gpa, jmp)
         try:
+            _stage("loading GameCore: %s" % DLL)
             h = k32.LoadLibraryExW(DLL, None, 0x00001100)  # SEARCH_DLL_LOAD_DIR | SEARCH_DEFAULT_DIRS
             err = ctypes.get_last_error()
             if not h:
@@ -165,6 +187,7 @@ class GameCore:
         finally:
             _write_mem(k32_gpa, orig)
         self._check_build(DLL)
+        _stage("GameCore loaded")
         if self.verbose:
             print(f"GameCore loaded at {self.base:#x}; EXP requests during load: {req}")
 
@@ -172,8 +195,10 @@ class GameCore:
         import hashlib
         h = hashlib.sha256(b"".join(ctypes.string_at(self.base + r, 16) for r in CHECK_OFFSETS)).hexdigest()
         if h != CHECK_SHA256 and os.environ.get("AUTOCIV_SKIP_BUILD_CHECK") != "1":
-            raise BuildMismatch("%s is not the build this engine was made for (Civilization VI 1.0.12.74, the last "
-                                "PC patch with Gathering Storm): function addresses differ. Update the game." % path)
+            raise BuildMismatch("%s 不是刷图器适配的游戏版本（文明6 1.0.12.74，带风云变幻的最后一个 PC 补丁）："
+                                "函数地址不同。请把游戏更新到最新版本。 / %s is not the build this engine was made for "
+                                "(Civilization VI 1.0.12.74, the last PC patch with Gathering Storm): function "
+                                "addresses differ. Update the game." % (path, path))
 
     def _patch_iat(self, dll, func, new):
         b = self.base

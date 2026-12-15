@@ -21,6 +21,16 @@ Usages.load(db) -> Usages (available=False when the DB has no HID tables: every 
 import os
 import sqlite3
 
+
+def _connect_ro(db):
+    """Read-only connection with a URI-escaped path (mapgen/env.py connect_ro: '#', '%', '?' in folder names)."""
+    import sys
+    mg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if mg not in sys.path:
+        sys.path.append(mg)
+    import env
+    return env.connect_ro(db)
+
 # zh_Hans_CN names from Civ6HarmonyInDiversity/Texts/HD_Text_Classifications.sql (LOC_RESOURCE_CLASSIFICATION_HD_*_NAME);
 # used when the l10n cache has no entry for the classification type.
 USAGE_ZH = {
@@ -58,7 +68,7 @@ class Usages:
         if not db or not os.path.isfile(db):
             return
         try:
-            con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+            con = _connect_ro(db)
         except sqlite3.Error:
             return
         try:

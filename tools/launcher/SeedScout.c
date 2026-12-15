@@ -1,7 +1,7 @@
 /* SeedScout.exe - launcher of Civ6 Seed Scout (刷图器), the offline Civilization VI map roller.
  *
  * Starts  <exe dir>\runtime\python.exe <exe dir>\engine\mapgen\app\server.py --open
- * in this console window, with a clean Python environment (PYTHONHOME / PYTHONPATH / PYTHONSTARTUP removed,
+ * in this console window, with a clean Python environment (PYTHONHOME / PYTHONPATH / PYTHONSTARTUP / PYTHONOPTIMIZE / PYTHONWARNINGS removed,
  * user site-packages off), inside a Windows job object that kills the server AND every worker process it started
  * when this window is closed (or this launcher ends for any reason).
  *
@@ -53,6 +53,8 @@ int wmain(int argc, wchar_t **argv)
     SetEnvironmentVariableW(L"PYTHONPATH", NULL);
     SetEnvironmentVariableW(L"PYTHONSTARTUP", NULL);
     SetEnvironmentVariableW(L"PYTHONEXECUTABLE", NULL);
+    SetEnvironmentVariableW(L"PYTHONOPTIMIZE", NULL);     /* -O would strip assert checks */
+    SetEnvironmentVariableW(L"PYTHONWARNINGS", NULL);
     SetEnvironmentVariableW(L"PYTHONNOUSERSITE", L"1");
     SetEnvironmentVariableW(L"PYTHONIOENCODING", L"utf-8");
     SetEnvironmentVariableW(L"PYTHONDONTWRITEBYTECODE", L"1");

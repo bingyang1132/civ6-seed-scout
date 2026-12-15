@@ -77,9 +77,8 @@ def resolve_map_cfg_defaults(which, script_file):
     and keeps the last relevant row per ParameterId. Map-specific rows: the mod's Configs/MapScripts.xml for MOD
     scripts it lists, else the DebugConfiguration rows (base scripts / mod scripts that reuse base file names).
     Returns {ConfigurationId: (value, source)}."""
-    import sqlite3
     out = {}
-    db = sqlite3.connect("file:" + _config_db() + "?mode=ro", uri=True)
+    db = env.connect_ro(_config_db())
     for cid, v in db.execute("SELECT ConfigurationId, DefaultValue FROM Parameters WHERE Key1 IS NULL AND Key2 IS NULL"
                              " AND ConfigurationGroup='Map' AND SupportsSinglePlayer=1"):
         out[cid] = (v, "DebugConfiguration generic row (SupportsSinglePlayer)")
