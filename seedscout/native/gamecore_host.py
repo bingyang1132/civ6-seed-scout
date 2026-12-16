@@ -79,6 +79,56 @@ OFF_FRAC_TECTONIC = 0x5E4B10     # tectonicAction(this, rifts)
 CHECK_OFFSETS = (OFF_RANDOM_GET, OFF_RANDOM_CTOR, OFF_RANDOM_INIT, OFF_FRAC_CTOR, OFF_FRAC_INIT, OFF_FRAC_GETHEIGHT,
               OFF_FRAC_HEIGHT_PCT, OFF_FRAC_RIDGES, OFF_FRAC_TECTONIC)
 CHECK_SHA256 = "350f80dfe043db578c45adae6cec6a7df938555c609de4db46280614da417c54"
+CHECK_LEN = 16
+
+
+def build_hash(read):
+    """The build-check hash: read(offset) -> the CHECK_LEN bytes at that image offset (loaded copy or file)."""
+    import hashlib
+    return hashlib.sha256(b"".join(read(r) for r in CHECK_OFFSETS)).hexdigest()
+
+
+def build_hash_of_file(path):
+    """build_hash computed from the DLL file on disk, without loading it: each image offset is mapped to its file
+    position through the PE section table. Raises OSError (unreadable) or ValueError (not a PE image, or an offset
+    outside the file's section data)."""
+    with open(path, "rb") as f:
+        head = f.read(4096)
+        if len(head) < 0x40 or head[:2] != b"MZ":
+            raise ValueError("not a PE image (no MZ header)")
+        pe = struct.unpack_from("<I", head, 0x3C)[0]
+        if len(head) < pe + 24:
+            f.seek(0)
+            head = f.read(pe + 24)
+        if head[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("not a PE image (no PE signature)")
+        nsec, opt_size = struct.unpack_from("<H", head, pe + 6)[0], struct.unpack_from("<H", head, pe + 20)[0]
+        sec0 = pe + 24 + opt_size
+        if len(head) < sec0 + 40 * nsec:
+            f.seek(0)
+            head = f.read(sec0 + 40 * nsec)
+            if len(head) < sec0 + 40 * nsec:
+                raise ValueError("truncated section table")
+        sections = [struct.unpack_from("<IIII", head, sec0 + 40 * i + 8) for i in range(nsec)]
+
+        def read(off):
+            for vsize, va, raw_size, raw_ptr in sections:
+                if va <= off < va + max(vsize, raw_size):
+                    if off - va + CHECK_LEN > raw_size:
+                        break
+                    f.seek(raw_ptr + off - va)
+                    b = f.read(CHECK_LEN)
+                    if len(b) == CHECK_LEN:
+                        return b
+                    break
+            raise ValueError("offset %#x is not in the file's section data" % off)
+
+        return build_hash(read)
+
+
+def build_ok(h):
+    """True when a build_hash value is the supported build's."""
+    return h == CHECK_SHA256
 
 FRAC_SIZE = 0x40024              # fractal object: header + int[256][256]
 RANDOM_SIZE = 0x20               # random generator object
@@ -192,9 +242,8 @@ class GameCore:
             print(f"GameCore loaded at {self.base:#x}; EXP requests during load: {req}")
 
     def _check_build(self, path):
-        import hashlib
-        h = hashlib.sha256(b"".join(ctypes.string_at(self.base + r, 16) for r in CHECK_OFFSETS)).hexdigest()
-        if h != CHECK_SHA256 and os.environ.get("AUTOCIV_SKIP_BUILD_CHECK") != "1":
+        h = build_hash(lambda r: ctypes.string_at(self.base + r, CHECK_LEN))
+        if not build_ok(h) and os.environ.get("AUTOCIV_SKIP_BUILD_CHECK") != "1":
             raise BuildMismatch("%s 不是刷图器适配的游戏版本（文明6 1.0.12.74，带风云变幻的最后一个 PC 补丁）："
                                 "函数地址不同。请把游戏更新到最新版本。 / %s is not the build this engine was made for "
                                 "(Civilization VI 1.0.12.74, the last PC patch with Gathering Storm): function "

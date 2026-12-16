@@ -81,6 +81,24 @@ function profileHtml(i, where) {
     <span class="muted">${esc(i.profile_reason || "")}。按游戏模组管理器里当前选中的模组组自动选择${where === "env" ? "（启用和而不同 → 和而不同模式；没有安装或没有启用 → 原版模式）" : ""}。</span>
     ${exp ? `<br>原版模式用游戏自带的风云变幻地图脚本和原版文明、城邦；生成的图还没有和实机逐格对比过，可能和游戏里不一样。` : ""} ${dataTxt}</div>`;
 }
+// game build check (detect.gamecore_build: the GameCore DLL file hashed at the engine's entry points)
+function buildState(b) {
+  if (!b || b.status === "nogame") return "";
+  const want = b.expected || "1.0.12.74";
+  return b.status === "ok" ? stateSpan("ok", `刷图器适配的 ${want}（核心文件校验一致）`) :
+    b.status === "mismatch" ? stateSpan("bad", `不是刷图器适配的 ${want}：刷图会全部出错（见上面的提醒）`) :
+    b.status === "missing" ? stateSpan("bad", "缺少游戏核心文件（见上面的提醒）") : stateSpan("info", "没能确认是否为 " + want);
+}
+// Harmony in Diversity version vs the versions compared with real games (detect.hid_version_check)
+function hidVersionState(c) {
+  if (!c || !c.version) return "";
+  const ver = (c.verified || []).join("、");
+  const s = c.math_random ? stateSpan("bad", "旧版本（种子复制进游戏开不出同一张图）") :
+    c.status === "verified" ? stateSpan("ok", "已与实机逐格对比") :
+    c.status === "newer" ? stateSpan("info", `未验证（只对比过 ${ver}）`) :
+    c.status === "older" ? stateSpan("info", `比验证过的 ${ver} 旧`) : "";
+  return s ? " " + s : "";
+}
 function renderEnv(j) {
   const e = j.env, f = e.fields;
   $("#env-profile").innerHTML = profileHtml(e.info, "env");
@@ -97,7 +115,7 @@ function renderEnv(j) {
   const i = e.info, db = i.databases || {};
   const dbrow = k => { const d = db[k] || {}; return d.mtime ? `${esc(d.mtime)}（${esc(d.age_hours)} 小时前）` : "-"; };
   $("#env-info").innerHTML = [
-    ["平台", i.platform || "未检测到"], ["游戏版本", (i.game_version || "-") + (i.steam_buildid ? "（Steam build " + i.steam_buildid + "）" : "")],
+    ["平台", i.platform || "未检测到"], ["游戏版本", esc((i.game_version || "-") + (i.steam_buildid ? "（Steam build " + i.steam_buildid + "）" : "")) + " " + buildState(i.game_build), 1],
     ["玩法数据库时间", dbrow("gameplay_db"), 1], ["配置数据库时间", dbrow("config_db"), 1],
     ["Mods.sqlite 时间", i.mods_sqlite_mtime || "-"],
     ["当前模组组", i.enabled_group ? `${i.enabled_group}（启用 ${i.enabled_mod_count} 个）` : "未知"],
@@ -105,7 +123,7 @@ function renderEnv(j) {
     ["刷图引擎", j.engine.title], ["roll.py", j.engine.roll_status || "-"],
   ].map(r => `<tr><th>${esc(r[0])}</th><td>${r[2] ? r[1] : esc(r[1])}</td></tr>`).join("");
   $("#env-hid").innerHTML = "<tr><th>文件夹</th><th>版本</th><th>启用</th></tr>" + (i.hid || []).map(h =>
-    `<tr><td>${esc(h.folder)}${h.main ? "" : ' <span class="muted">（可选子模组）</span>'}</td><td>${esc(h.version || "-")}</td><td>${
+    `<tr><td>${esc(h.folder)}${h.main ? "" : ' <span class="muted">（可选子模组）</span>'}</td><td>${esc(h.version || "-")}${h.main ? hidVersionState(i.hid_check) : ""}</td><td>${
       h.enabled == null ? stateSpan("info", "未知（没有 Mods.sqlite）") : h.enabled ? stateSpan("ok", "已启用") :
       h.main ? stateSpan(i.profile === "vanilla" ? "info" : "bad", i.profile === "vanilla" ? "未启用（按原版模式刷图）" : "未启用") : stateSpan("info", "未启用（可选）")}</td></tr>`).join("") +
     ((i.hid || []).some(h => h.main) ? "" : `<tr><td colspan="3">${stateSpan("info", "本地 Mods 目录和创意工坊目录里都没有找到和而不同（按原版模式刷图）")}</td></tr>`);
@@ -173,7 +191,14 @@ async function loadMeta() {
   const exp = !!META.experimental;
   $("#req-profile").innerHTML = profileHtml({profile: META.profile, profile_zh: META.profile_zh,
     profile_reason: ENV && ENV.env.info.profile_reason, profile_data: ENV && ENV.env.info.profile_data}, "req");
-  $("#r-script").innerHTML = META.scripts.map(s => `<option value="${esc(s.script)}">${esc(s.zh)}（${esc(s.file)}）</option>`).join("") +
+  // HID profile: two groups (HID's own maps / the game's maps, HID's versions or run with HID's map utilities)
+  const scriptOpt = s => `<option value="${esc(s.script)}">${esc(s.zh)}（${esc(s.file)}）</option>`;
+  const SGROUP = {hid: "和而不同地图", game: "游戏自带地图（含和而不同改版）"};
+  const grouped = META.scripts.some(s => s.group);
+  $("#r-script").innerHTML = (grouped
+      ? Object.keys(SGROUP).map(g => META.scripts.filter(s => (s.group || "hid") === g))
+          .map((l, i) => l.length ? `<optgroup label="${esc(Object.values(SGROUP)[i])}">${l.map(scriptOpt).join("")}</optgroup>` : "").join("")
+      : META.scripts.map(scriptOpt).join("")) +
     (META.scripts_unsupported || []).map(s => `<option disabled title="${esc(s.reason)}">${esc(s.zh)}（${esc(s.file)}）— 不支持</option>`).join("");
   $("#r-script-note").textContent = (META.scripts_unsupported || []).map(s => `${s.zh}：${s.reason}`).join("；");
   $("#r-cs-hint").textContent = "默认随尺寸：" + META.sizes.map(s => s.city_states).join("/") + (exp ? "（游戏自带默认）" : "（和而不同默认）");

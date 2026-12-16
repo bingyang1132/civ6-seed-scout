@@ -105,13 +105,19 @@ def run_report(version, engine_name, poll, meta, env, failure=None, log_text="",
     L.append("数据模式：%s（%s）· 当前数据来源：%s" % (info.get("profile") or "-", info.get("profile_reason") or "-",
                                             ((info.get("profile_data") or {}).get("source")) or "-"))
     gv = info.get("game_version") or "-"
-    L.append("游戏版本：%s%s · 模组组：%s（启用 %s 个）" % (
+    bs = (info.get("game_build") or {}).get("status")
+    bs = {"ok": "核心文件校验一致", "mismatch": "核心文件校验不一致", "missing": "缺少核心文件",
+          "error": "核心文件读取失败"}.get(bs)
+    L.append("游戏版本：%s%s%s · 模组组：%s（启用 %s 个）" % (
         gv, "（Steam build %s）" % info["steam_buildid"] if info.get("steam_buildid") else "",
+        "（%s）" % bs if bs else "",
         info.get("enabled_group") or "-", info.get("enabled_mod_count") if info.get("enabled_mod_count") is not None else "-"))
     hid = [h for h in info.get("hid") or [] if h.get("main")]
     if hid:
         L.append("和而不同：%s" % "；".join("%s %s%s" % (h.get("folder"), h.get("version") or "-",
                                                        "（已启用）" if h.get("enabled") else "（未启用）") for h in hid))
+    if info.get("last_game_text"):
+        L.append("上一局的模组组合：%s" % info["last_game_text"])
     for k in ("game_dir", "mods_dir", "workshop_dir", "user_dir", "gameplay_db", "config_db", "python_exe",
               "engine_dir"):
         L.append("%s：%s" % (k, _field(env, k)))

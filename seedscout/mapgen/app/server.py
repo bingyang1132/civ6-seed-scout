@@ -38,7 +38,7 @@ import paths  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import validate  # noqa: E402
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -145,12 +145,12 @@ class App:
             # folder is not read at all (its texts must not rename vanilla content)
             lists = hidmeta.lists(gdb, nm, f["mods_dir"]["value"] if prof == "hid" else "", loc, f["engine_dir"]["value"],
                                   hid if prof == "hid" else "")
-            if prof == "hid":
-                scripts, unsupported = gamedata.map_scripts(hid, loc), []
+            if prof == "hid":     # HID's maps + the game's Gathering Storm list (run with HID's utilities)
+                allv = gamedata.map_scripts(hid, loc, f["game_dir"]["value"], cdb)
             else:
                 allv = gamedata.vanilla_map_scripts(f["game_dir"]["value"], cdb, loc)
-                scripts = [s for s in allv if s["supported"]]
-                unsupported = [{"file": s["file"], "zh": s["zh"], "reason": s["reason"]} for s in allv if not s["supported"]]
+            scripts = [s for s in allv if s.get("supported", True)]
+            unsupported = [{"file": s["file"], "zh": s["zh"], "reason": s["reason"]} for s in allv if not s.get("supported", True)]
             # advanced-setup map options per script, as the game's setup screen offers them (mapgen/mapopts.py)
             try:
                 srcs = mapopts.load_sources(cdb, f["game_dir"]["value"], hid if prof == "hid" else "", prof)
@@ -191,6 +191,14 @@ class App:
 
     require_hid_data = require_profile_data      # old name
 
+    def require_game_build(self):
+        """Refuse to generate when every map would fail: the game's GameCore DLL is not the build the engine was made
+        for, or it is missing (detect.gamecore_build, the file-based form of the engine's own build check)."""
+        i = self.env()["info"]
+        b = i.get("game_build") or {}
+        if detect.build_blocks_run(b):
+            raise ValueError(detect.build_message(b, i.get("game_version"), i.get("platform")))
+
     def last_request_key(self):
         """Config key of the last submitted request form, one per profile (the two profiles have different map
         scripts, leaders and city states): "last_request" (hid, the old key) / "last_request_vanilla"."""
@@ -214,11 +222,13 @@ class App:
             pass
         f = self.env()["fields"]
         g, c = f["gameplay_db"], f["config_db"]
-        if g["ok"] and (g["source"] == "manual" or detect.classify_db(g["value"]) == kind):
+        if g["ok"] and detect.classify_db(g["value"]) == kind:
             return g["value"], c["value"]
         s = detect.saved_dbs(self.home, kind)
         if s:
             return s["gameplay_db"], s["config_db"]
+        if g["ok"] and g["source"] == "manual":     # a manually set DB of another kind: last resort, as before
+            return g["value"], c["value"]
         raise ValueError("这份采集是%s的一局，但现在没有%s的游戏数据：请用和采集时相同的模组组合开一局（到第一回合即可），"
                          "再回到“设置 → 环境检测”点刷新。" % ((detect.PROFILE_ZH[kind],) * 2))
 
@@ -788,6 +798,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "presets": A.cfg["presets"]})
         if u.path == "/api/runs":
             req = b.get("request") or {}
+            A.require_game_build()
             spec = A.build_run_spec(req)
             with A.lock:
                 A.cfg[A.last_request_key()] = req
@@ -795,6 +806,8 @@ class Handler(BaseHTTPRequestHandler):
             run_id = A.get_engine().start_run(spec)
             return self._send(200, {"ok": True, "id": run_id})
         if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] in ("stop", "resume"):
+            if parts[3] == "resume":
+                A.require_game_build()
             eng = A.get_engine()
             if parts[3] == "stop":
                 eng.stop(parts[2])
@@ -817,6 +830,7 @@ class Handler(BaseHTTPRequestHandler):
             A.validator.collect(A.p("python_exe"), A.p("engine_dir"), A.p("captures_dir"))
             return self._send(200, {"ok": True})
         if len(parts) == 4 and parts[:2] == ["api", "captures"] and parts[3] == "validate":
+            A.require_game_build()
             gdb, cdb = A.validation_dbs(parts[2])
             A.validator.start(parts[2], A.p("captures_dir"), A.p("python_exe"), A.p("engine_dir"),
                               dbs={"AUTOCIV_GAMEPLAY_DB": gdb, "AUTOCIV_CONFIG_DB": cdb})

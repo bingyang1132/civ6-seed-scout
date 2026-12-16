@@ -1,8 +1,10 @@
 """Lists for the request form, read from the game / mod files and DBs (read-only).
 
-map_scripts(hid_dir, loc_db)    HID map scripts: every Maps/*.lua of the HID mod folder, Chinese name from the
-                                mod's Configs/HD_Texts.sql (zh_Hans_CN rows) for its own scripts, else the game's
-                                localization DB (LOC_MAP_<STEM>), else the file name. 千河 / 大草原 first.
+map_scripts(hid_dir, loc_db, game_dir, config_db)
+                                the setup screen's list with HID enabled: every Maps/*.lua of the HID mod folder plus
+                                the Gathering Storm scripts HID does not replace (Fractal, ...), all as MOD:<file>
+                                (HID's map utilities); Chinese names as the game shows them (HID's HD_Texts.sql, then
+                                the game's text). 千河 / 大草原 first.
 vanilla_map_scripts(game_dir, config_db, loc_db)
                                 the vanilla Gathering Storm setup screen's map scripts (base StandardMaps rows of the
                                 configuration DB + the DLC packs' "Maps:Expansion2Maps" rows), engine spec XP2:<file>.
@@ -23,7 +25,7 @@ import xml.etree.ElementTree as ET
 HID_FOLDER = "Civ6HarmonyInDiversity"
 FAVOURITES = ["Rivers.lua", "Great_Steppe.lua"]
 # XP2 script names absent from the front-end localization DB (it only carries base-game text)
-XP2_ZH = {"Archipelago_XP2.lua": "群岛", "Primordial.lua": "原始", "Splintered_Fractal.lua": "分裂分形",
+XP2_ZH = {"Archipelago_XP2.lua": "群岛", "Primordial.lua": "原始", "Splintered_Fractal.lua": "分裂碎片",
           "Wetlands_XP2.lua": "湿地"}
 SIZES = ["MAPSIZE_DUEL", "MAPSIZE_TINY", "MAPSIZE_SMALL", "MAPSIZE_STANDARD", "MAPSIZE_LARGE", "MAPSIZE_HUGE"]
 SIZE_ZH = {"MAPSIZE_DUEL": "决斗", "MAPSIZE_TINY": "极小", "MAPSIZE_SMALL": "小", "MAPSIZE_STANDARD": "标准",
@@ -67,8 +69,22 @@ def _loc(loc_db, tags):
         return {}
 
 
-def map_scripts(hid_dir, loc_db=None):
-    """hid_dir: the HID mod folder wherever it is installed (Mods or Steam Workshop), '' when absent."""
+def map_scripts(hid_dir, loc_db=None, game_dir=None, config_db=None):
+    """The setup screen's map list of a Gathering Storm game with Harmony in Diversity enabled.
+
+    hid_dir: the HID mod folder wherever it is installed (Mods or Steam Workshop), '' when absent.
+    The game offers the Gathering Storm list (vanilla_map_scripts: domain Maps:Expansion2Maps; HID neither removes nor
+    filters any of its rows) plus the rows of HID's Configs/MapScripts.xml. Every list entry runs under HID's
+    ImportFiles "DL_MapGeneration" (criteria Expansion2): HID's Maps/*.lua replace the game's scripts of the same name
+    (Continents, Splintered_Fractal, ...) and HID's Maps/Utility/*.lua replace the included utilities
+    (AssignStartingPlots, MapUtilities, ResourceGenerator, ...) for EVERY map script, the game's own ones (Fractal,
+    InlandSea, ...) included. Engine spec "MOD:<file>" models exactly that VFS (session.include_dirs("MOD"): HID Maps,
+    HID Maps/Utility, then the Expansion2 and Base folders; session.find_script also looks in the DLC packs' Maps).
+    Names: the setup screen's text of the row's Name tag (HID's HD_Texts.sql overrides first, then the game's
+    localization DB / DLC ConfigText, then fallbacks). Order: 千河 / 大草原, HID's own maps, then the game's maps in
+    setup-screen order (大陆, 分形体, 内海, ...), unsupported ones last.
+    -> [{"file", "script", "zh", "hid_own", "hid_version", "group", "supported", "reason", "sort"}]
+    (without game_dir only the HID folder's scripts are listed, as before)."""
     maps_dir = os.path.join(hid_dir or "", "Maps")
     if not hid_dir or not os.path.isdir(maps_dir):
         return []
@@ -82,6 +98,7 @@ def map_scripts(hid_dir, loc_db=None):
     except (OSError, ET.ParseError):
         pass
     texts = _hid_texts(hid_dir)
+    game = {e["file"]: e for e in vanilla_map_scripts(game_dir, config_db, loc_db)} if game_dir else {}
     fallback_tags = {f: "LOC_MAP_" + f[:-4].upper().replace("_XP2", "") for f in files}
     loc = _loc(loc_db, sorted(set(fallback_tags.values())))
     out = []
@@ -89,10 +106,26 @@ def map_scripts(hid_dir, loc_db=None):
         zh = None
         if f in own:
             zh = texts.get(own[f])
+        elif f in game:          # HID's version of a game script: the game's row (Name tag, sort) with HID's text
+            g = game[f]
+            zh = texts.get(g.get("name_tag") or "") or (g["zh"] if g["zh"] != f[:-4].replace("_", " ") else None)
         if not zh:
             zh = texts.get(fallback_tags[f] + "_NAME") or loc.get(fallback_tags[f])
-        out.append({"file": f, "script": "MOD:" + f, "zh": zh or XP2_ZH.get(f) or f[:-4].replace("_", " "), "hid_own": f in own})
-    out.sort(key=lambda e: (FAVOURITES.index(e["file"]) if e["file"] in FAVOURITES else len(FAVOURITES), e["zh"]))
+        g = game.get(f) or {}
+        out.append({"file": f, "script": "MOD:" + f, "zh": zh or XP2_ZH.get(f) or VANILLA_ZH.get(f) or f[:-4].replace("_", " "),
+                    "hid_own": f in own, "hid_version": f not in own, "group": "hid" if f in own or not g else "game",
+                    "supported": True, "reason": "", "sort": g.get("sort", 1)})
+    have = set(files)
+    for f, g in game.items():
+        if f in have:
+            continue
+        # a game script HID does not replace: the game's file, HID's Maps/Utility includes (spec MOD:, see above)
+        out.append({"file": f, "script": "MOD:" + f, "zh": texts.get(g.get("name_tag") or "") or g["zh"],
+                    "hid_own": False, "hid_version": False, "group": "game", "supported": g["supported"],
+                    "reason": g["reason"], "sort": g["sort"]})
+    out.sort(key=lambda e: (not e["supported"],
+                            FAVOURITES.index(e["file"]) if e["file"] in FAVOURITES else len(FAVOURITES),
+                            e["group"] != "hid", e["sort"] if e["group"] == "game" else 0, e["zh"]))
     return out
 
 
@@ -134,9 +167,10 @@ VANILLA_STANDARD_FALLBACK = [  # Base StandardMaps Lua rows (DebugConfiguration)
     ("Lakes.lua", "LOC_MAP_LAKES", 35), ("Pangaea.lua", "LOC_MAP_PANGAEA", 40), ("Seven_Seas.lua", "LOC_MAP_SEVEN_SEAS", 45),
     ("Shuffle.lua", "LOC_MAP_SHUFFLE", 50), ("Small_Continents.lua", "LOC_MAP_SMALL_CONTINENTS", 55),
     ("Terra.lua", "LOC_MAP_TERRA", 60), ("../../Assets/Maps/BalanceMaps/Mirror.lua", "LOC_MAP_MIRROR", 70)]
-VANILLA_ZH = {"Continents.lua": "大陆", "Fractal.lua": "分形", "InlandSea.lua": "内海", "Island_Plates.lua": "岛屿板块",
-              "Lakes.lua": "湖泊", "Pangaea.lua": "盘古大陆", "Seven_Seas.lua": "七大洋", "Shuffle.lua": "随机",
-              "Small_Continents.lua": "小型大陆", "Terra.lua": "类地", "Continents_Islands.lua": "大陆和岛屿",
+# Fallback names = the game's own zh_Hans_CN text (DebugLocalization.sqlite / DLC ConfigText), used without those files
+VANILLA_ZH = {"Continents.lua": "大陆", "Fractal.lua": "分形体", "InlandSea.lua": "内海", "Island_Plates.lua": "岛屿板块",
+              "Lakes.lua": "千湖", "Pangaea.lua": "盘古大陆", "Seven_Seas.lua": "七大汪洋", "Shuffle.lua": "随机",
+              "Small_Continents.lua": "小型大陆", "Terra.lua": "特拉", "Continents_Islands.lua": "大陆和岛屿",
               "Primordial.lua": "原始", "Splintered_Fractal.lua": "分裂碎片", "Tilted_Axis.lua": "倾斜轴线",
               "Archipelago_XP2.lua": "群岛", "Highlands_XP2.lua": "高地", "Wetlands_XP2.lua": "湿地", "Mirror.lua": "镜像"}
 # Scripts the setup screen offers that the offline engine does not generate (shown greyed out with the reason).
@@ -271,7 +305,8 @@ def vanilla_map_scripts(game_dir, config_db=None, loc_db=None):
         path, spec = _script_file(game_dir, f)
         reason = VANILLA_UNSUPPORTED.get(base) or ("" if path else "游戏目录里没有这个脚本文件（相应的 DLC 没有安装？）")
         out.append({"file": base, "script": spec, "zh": zh.get(name) or VANILLA_ZH.get(base) or base[:-4].replace("_", " "),
-                    "supported": not reason, "reason": reason, "path": path, "sort": sort, "hid_own": False})
+                    "supported": not reason, "reason": reason, "path": path, "sort": sort, "hid_own": False,
+                    "name_tag": name})
     out.sort(key=lambda e: (not e["supported"],
                             VANILLA_FAVOURITES.index(e["file"]) if e["file"] in VANILLA_FAVOURITES else len(VANILLA_FAVOURITES),
                             e["sort"], e["zh"]))

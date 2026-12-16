@@ -1,12 +1,16 @@
 """Detection with fake directory trees (no registry, no real game needed)."""
+import glob
 import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "seedscout", "mapgen", "app"))
 import detect  # noqa: E402
+import lastgame  # noqa: E402
 
 
 def touch(p, text=""):
@@ -31,6 +35,13 @@ class FakeTree(unittest.TestCase):
         touch(os.path.join(self.game, "Base", "Binaries", "Win64Steam", "CivilizationVI.exe"))
         os.makedirs(os.path.join(self.game, "Base", "Assets", "Maps"))
         os.makedirs(os.path.join(self.game, "DLC", "Expansion2"))
+        # GameCore DLL: a stand-in file, reported as the supported build (the build check has its own tests below)
+        self.dll = os.path.join(self.game, "DLC", "Expansion2", "Binaries", "Win64", "GameCore_XP2_FinalRelease.dll")
+        touch(self.dll, "stand-in")
+        patcher = mock.patch.object(detect, "_file_build_ok", lambda path: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        detect._BUILD_CACHE.clear()
         self.ws = os.path.join(self.lib2, "steamapps", "workshop", "content", "289070")
         os.makedirs(os.path.join(self.ws, "2542898147"))
         # Documents / Mods with HID
@@ -268,6 +279,266 @@ class FakeTree(unittest.TestCase):
         touch(os.path.join(md, "a.item"), '{"DisplayName": "Sid Meier\'s Civilization VI", "InstallLocation": "%s"}'
               % self.game.replace("\\", "\\\\"))
         self.assertEqual(detect.find_epic_civ6(md)["game_dir"], self.game)
+
+    # ---- game build (GameCore DLL) and HID version in the environment check
+    def test_build_ok_no_warning(self):
+        d = self.detect()
+        self.assertEqual(d["info"]["game_build"]["status"], "ok")
+        self.assertEqual(d["info"]["game_build"]["expected"], "1.0.12.74")
+        self.assertFalse(any("1.0.12.74" in w or "核心文件" in w for w in d["warnings"]), d["warnings"])
+        self.assertTrue(any(c["ok"] and "1.0.12.74" in c["label"] for c in d["fields"]["game_dir"]["checks"]))
+
+    def test_build_mismatch_warning(self):
+        with mock.patch.object(detect, "_file_build_ok", lambda path: False), \
+                mock.patch.object(detect, "file_version", lambda path: "1.0.11.20"):
+            d = self.detect()
+        self.assertEqual(d["info"]["game_build"]["status"], "mismatch")
+        w = [x for x in d["warnings"] if "1.0.12.74" in x]
+        self.assertEqual(len(w), 1, d["warnings"])
+        self.assertIn("游戏版本不是刷图器适配的 1.0.12.74（检测到 1.0.11.20）", w[0])
+        self.assertIn("全部出错", w[0])
+        self.assertIn("Steam", w[0])
+        g = d["fields"]["game_dir"]
+        self.assertTrue(g["ok"])                 # the directory itself is fine: a reminder, not "环境未就绪"
+        self.assertFalse(g["complete"])
+        self.assertTrue(any(c["level"] == "error" and "1.0.12.74" in c["label"] for c in g["checks"]))
+
+    def test_build_mismatch_same_exe_version(self):
+        # exe says 1.0.12.74 but the DLL differs: modified / damaged file
+        with mock.patch.object(detect, "_file_build_ok", lambda path: False), \
+                mock.patch.object(detect, "file_version", lambda path: "1.0.12.74"):
+            d = self.detect()
+        w = [x for x in d["warnings"] if "GameCore_XP2_FinalRelease.dll" in x]
+        self.assertEqual(len(w), 1, d["warnings"])
+        self.assertIn("验证游戏文件完整性", w[0])
+
+    def test_build_dll_missing(self):
+        os.remove(self.dll)
+        d = self.detect()
+        self.assertEqual(d["info"]["game_build"]["status"], "missing")
+        self.assertTrue(any("没有找到游戏核心文件" in w and "GameCore_XP2_FinalRelease.dll" in w for w in d["warnings"]))
+        self.assertTrue(detect.build_blocks_run(d["info"]["game_build"]))
+
+    def test_build_dll_unreadable(self):
+        def boom(path):
+            raise PermissionError(13, "denied")
+        with mock.patch.object(detect, "_file_build_ok", boom):
+            d = self.detect()
+        b = d["info"]["game_build"]
+        self.assertEqual(b["status"], "error")
+        self.assertFalse(detect.build_blocks_run(b))
+        self.assertTrue(any("读不到游戏核心文件" in w for w in d["warnings"]))
+        self.assertTrue(any(c["level"] == "info" for c in d["fields"]["game_dir"]["checks"]))
+
+    def test_build_cached_by_file_state(self):
+        calls = []
+
+        def count(path):
+            calls.append(path)
+            return True
+        with mock.patch.object(detect, "_file_build_ok", count):
+            detect.gamecore_build(self.game)
+            detect.gamecore_build(self.game)
+            self.assertEqual(len(calls), 1)
+            with open(self.dll, "a", encoding="utf-8") as f:       # size changes -> checked again
+                f.write("x")
+            detect.gamecore_build(self.game)
+            self.assertEqual(len(calls), 2)
+
+    def test_hid_version_verified(self):
+        d = self.detect()
+        self.assertEqual(d["info"]["hid_check"]["status"], "verified")
+        self.assertEqual(d["info"]["hid_check"]["version"], "2.2")
+        self.assertFalse(any("和而不同版本" in w or "math.random" in w for w in d["warnings"]), d["warnings"])
+
+    def test_hid_version_newer_and_old_scripts(self):
+        touch(os.path.join(self.mods, "Civ6HarmonyInDiversity", "DL.modinfo"), '<Mod id="x" version="2.3">')
+        touch(os.path.join(self.mods, "Civ6HarmonyInDiversity", "Maps", "Lakes.lua"),
+              "local a = math.random(1, 3)\n-- math.random(2) in a comment\nlocal b = TerrainBuilder.GetRandomNumber(3)\n")
+        d = self.detect()
+        c = d["info"]["hid_check"]
+        self.assertEqual((c["status"], c["math_random"]), ("newer", 1))
+        self.assertTrue(any("未验证过的和而不同版本 2.3" in w for w in d["warnings"]), d["warnings"])
+        self.assertTrue(any("1 处 math.random" in w for w in d["warnings"]), d["warnings"])
+        # vanilla profile: HID is not used, so its version is not a reminder
+        self._disable_hid()
+        d = self.detect()
+        self.assertFalse(any("和而不同版本" in w or "math.random" in w for w in d["warnings"]), d["warnings"])
+
+    # ---------------------------------------------------------------- last game's mod set (Modding.log)
+    SUK = "4922ba47-61e1-4b15-9281-db996b14522d"
+    HIDM = "521B8777-0977-4859-A5EE-3E411A732E5C"
+    UI = "aaaaaaaa-0000-0000-0000-000000000001"        # enabled, UI only (no data component)
+    NOSAVE = "aaaaaaaa-0000-0000-0000-000000000002"    # enabled, data component, AffectsSavedGames=0
+    OFF = "aaaaaaaa-0000-0000-0000-000000000003"       # explicitly disabled data mod
+
+    def _mods_full(self):
+        """The fake Mods.sqlite plus Components / LocalizedText and three more mods of the selected group."""
+        c = sqlite3.connect(os.path.join(self.user, "Mods.sqlite"))
+        c.executescript("""
+        create table Components(ComponentRowId integer primary key, ModRowId, ComponentId, ComponentType);
+        create table LocalizedText(ModRowId, Tag, Locale, Text);
+        insert into Mods values (3,3,'%s',1),(4,4,'%s',1),(5,5,'%s',1);
+        insert into ModProperties values (3,'Name','UI Mod'),(4,'Name','No Save Mod'),(4,'AffectsSavedGames','0'),
+            (5,'Name','LOC_OFF_NAME'),(2,'AffectsSavedGames','1');
+        insert into LocalizedText values (5,'LOC_OFF_NAME','en_US','Off Mod'),(5,'LOC_OFF_NAME','zh_Hans_CN','关掉的模组'),
+            (2,'Other','zh_Hans_CN','x');
+        insert into Components values (1,1,'a','UpdateDatabase'),(2,2,'b','UpdateDatabase'),(3,3,'c','ReplaceUIScript'),
+            (4,4,'d','UpdateDatabase'),(5,5,'e','AddGameplayScripts');
+        insert into ModGroupItems values (2,3,0),(2,4,0),(2,5,1);
+        """ % (self.UI, self.NOSAVE, self.OFF))
+        c.commit()
+        c.close()
+
+    def _modlog(self, target, loaded=False, mode="SINGLEPLAYER", db=None, offset=0.0, path=None):
+        """Synthetic Modding.log: start-up DB save, a game (new or loaded) with `target` as its mods, then a
+        main-menu configuration with other mods; its mtime makes the game's DB save fall on db's mtime + offset."""
+        def block(t, mods):
+            return ["[%.3f] Configuring game content" % t, "[%.3f] Enabled Mods (in no particular order):" % t,
+                    "[%.3f] No active mods." % t, "[%.3f] Target Mods (in no particular order):" % t] + \
+                   ["[%.3f] %s (Mod %d)" % (t, m, i) for i, m in enumerate(mods)] + \
+                   ["[%.3f] Game configuration needs to change to match target config." % (t + 0.1)]
+        L = ["[1000.000] Bootstrapping game content", "[1000.100] Saving a debug version of the gameplay database.",
+             "[1000.200] Set Default Enabled Mods", "[1000.200] Game Mode: Single-Player"]
+        L += block(1001.0, [self.SUK, self.HIDM, self.UI, self.NOSAVE])
+        if loaded:
+            L += ["[1010.000] Stage: Loading a save", "[1010.100] Stage: Configure Content", "[1010.100] Game Mode: %s" % mode]
+            L += block(1010.2, target)
+            L += ["[1020.000] Saving a debug version of the gameplay database.", "[1022.000] Stage: Unserializing Game State"]
+        else:
+            L += block(1010.0, target)
+            L += ["[1011.000] Stage: Configure Content", "[1011.000] Game Mode: %s" % mode,
+                  "[1020.000] Saving a debug version of the gameplay database.", "[1021.000] Stage: Initializing a new game"]
+        L += ["[1100.000] Set Default Enabled Mods", "[1100.000] Game Mode: Single-Player"]
+        L += block(1100.5, [self.SUK, self.HIDM, self.UI, self.NOSAVE, self.OFF])   # back in the main menu
+        L += ["[1200.000] Modding Framework - Shutting down framework."]
+        p = path or os.path.join(self.user, "Logs", "Modding.log")
+        touch(p, "\n".join(L) + "\n")
+        db = db or os.path.join(self.user, "Cache", "DebugGameplay.sqlite")
+        t = os.path.getmtime(db) + offset + (1200.0 - 1020.0)
+        os.utime(p, (t, t))
+        return p
+
+    def _age_cache(self, hours=1.0):
+        """Cache DBs written `hours` ago, Mods.sqlite a little before that (no older-than-Mods.sqlite reminder)."""
+        t = time.time() - hours * 3600
+        for f in ("DebugGameplay.sqlite", "DebugConfiguration.sqlite"):
+            os.utime(os.path.join(self.user, "Cache", f), (t, t))
+        os.utime(os.path.join(self.user, "Mods.sqlite"), (t - 100, t - 100))
+
+    def test_lastgame_parse_log(self):
+        p = self._modlog([self.SUK, self.HIDM], loaded=True)
+        g = lastgame.parse_log(p)["game"]
+        self.assertEqual((g["loaded"], g["mode"], g["save_ts"]), (True, "SINGLEPLAYER", 1020.0))
+        self.assertEqual(g["mods"], [self.SUK, self.HIDM.lower()])       # the game's mods, not the main menu's
+        g = lastgame.parse_log(self._modlog([self.SUK]))["game"]
+        self.assertEqual((g["loaded"], g["mods"]), (False, [self.SUK]))
+        # only the start-up DB save (game sitting in the main menu): no game
+        touch(p, "[5.0] Saving a debug version of the gameplay database.\n[6.0] Configuring game content\n")
+        self.assertIsNone(lastgame.parse_log(p)["game"])
+        self.assertIsNone(lastgame.parse_log(os.path.join(self.r, "nolog.log")))
+
+    def test_lastgame_log_must_match_db_time(self):
+        db = os.path.join(self.user, "Cache", "DebugGameplay.sqlite")
+        p = self._modlog([self.SUK], loaded=True, offset=-0.2)
+        self.assertIsNotNone(lastgame.game_of_db(p, db))
+        for off in (-3600.0, 600.0):          # the DB was written in another session / long after the log's DB save
+            p = self._modlog([self.SUK], loaded=True, offset=off)
+            self.assertIsNone(lastgame.game_of_db(p, db), off)
+
+    def test_lastgame_compare(self):
+        self._mods_full()
+        ms = os.path.join(self.user, "Mods.sqlite")
+        st = lastgame.group_state(ms)
+        self.assertEqual(st["group"], "mine")
+        self.assertEqual(st["on"], {self.SUK, self.HIDM.lower(), self.UI})      # NOSAVE: AffectsSavedGames=0
+        self.assertEqual(st["off"], {self.OFF})
+        self.assertEqual(st["names"][self.OFF], "关掉的模组")
+        full = {"mods": [self.SUK, self.HIDM], "loaded": True, "mode": "SINGLEPLAYER", "time": "t"}
+        self.assertEqual(lastgame.check(full, ms, "live")["status"], "match")   # UI / NOSAVE missing: no matter
+        r = lastgame.check(dict(full, mods=[self.SUK]), ms, "live")
+        self.assertEqual((r["status"], r["missing"], r["extra_n"]), ("mismatch", ["HID"], 0))
+        r = lastgame.check(dict(full, mods=[self.SUK, self.HIDM, self.OFF]), ms, "live")
+        self.assertEqual((r["status"], r["extra"]), ("mismatch", ["关掉的模组"]))
+        self.assertIn("关掉的模组", lastgame.message(r))
+        # a new single-player game is set up from the selected group: never reported
+        r = lastgame.check(dict(full, mods=[self.SUK], loaded=False), ms, "live")
+        self.assertEqual(r["status"], "new_game")
+        self.assertIsNone(lastgame.message(r))
+        r = lastgame.check(dict(full, mods=[self.SUK], loaded=False, mode="INTERNET"), ms, "live")
+        self.assertEqual(r["status"], "mismatch")
+        self.assertEqual(lastgame.check(None, ms, "live")["status"], "unknown")
+        self.assertEqual(lastgame.check(full, os.path.join(self.r, "none.sqlite"), "live")["status"], "unknown")
+
+    def test_lastgame_no_reminder_for_own_game(self):
+        self._mods_full()
+        self._modlog([self.SUK, self.HIDM, self.UI])
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "new_game")
+        self.assertFalse(any("读了别人的存档" in w for w in d["warnings"]), d["warnings"])
+        self._modlog([self.SUK, self.HIDM, self.UI], loaded=True)               # own save, same mods
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "match")
+        self.assertFalse(any("读了别人的存档" in w for w in d["warnings"]), d["warnings"])
+        # no log at all: nothing to say
+        os.remove(os.path.join(self.user, "Logs", "Modding.log"))
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "unknown")
+        self.assertFalse(any("读了别人的存档" in w for w in d["warnings"]), d["warnings"])
+
+    def test_lastgame_reminder_for_foreign_save(self):
+        import diag
+        self._mods_full()
+        self._modlog([self.SUK], loaded=True)                                    # HID missing from the save
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "mismatch")
+        w = [x for x in d["warnings"] if "读了别人的存档" in x]
+        self.assertEqual(len(w), 1, d["warnings"])
+        self.assertIn("游戏缓存数据库", w[0])
+        self.assertIn("（mine）", w[0])
+        self.assertIn("HID", w[0])
+        text = diag.run_report("0", "e", {}, {}, d)
+        self.assertIn("上一局的模组组合：缓存数据库：读取存档", text)
+        self.assertIn("提醒：" + w[0], text)
+        # a log that does not belong to this DB (other session) is not trusted
+        self._modlog([self.SUK], loaded=True, offset=-3600)
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "unknown")
+        self.assertFalse(any("读了别人的存档" in x for x in d["warnings"]))
+
+    def test_lastgame_not_doubled_with_stale_reminder(self):
+        self._mods_full()
+        t = os.path.getmtime(os.path.join(self.user, "Mods.sqlite"))
+        db = os.path.join(self.user, "Cache", "DebugGameplay.sqlite")
+        os.utime(db, (t - 3600, t - 3600))
+        self._modlog([self.SUK], loaded=True)
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "mismatch")
+        self.assertTrue(any("早于 Mods.sqlite" in x for x in d["warnings"]))
+        self.assertFalse(any("读了别人的存档" in x for x in d["warnings"]), d["warnings"])
+
+    def test_lastgame_kept_with_snapshot(self):
+        # the foreign save's DB is kept as a copy; later the game sits in the main menu and the copy is used
+        self._mods_full()
+        self._db(os.path.join(self.user, "Cache", "DebugGameplay.sqlite"), "hid")
+        self._age_cache()
+        self._modlog([self.SUK], loaded=True)
+        detect._REMEMBERED.clear()
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "mismatch")
+        recs = glob.glob(os.path.join(self.r, "home", "db_snapshots", "*", lastgame.SNAPSHOT_RECORD))
+        self.assertEqual(len(recs), 1)
+        self._db(os.path.join(self.user, "Cache", "DebugGameplay.sqlite"), "base")   # main menu, new session
+        os.remove(os.path.join(self.user, "Logs", "Modding.log"))
+        d = self.detect()
+        self.assertEqual(d["fields"]["gameplay_db"]["source"], "saved")
+        self.assertEqual((d["info"]["last_game"]["status"], d["info"]["last_game"]["source"]), ("mismatch", "saved"))
+        self.assertTrue(any("正在使用的保存数据" in x and "读了别人的存档" in x for x in d["warnings"]), d["warnings"])
+        # an older copy without a record: unknown, no reminder
+        os.remove(recs[0])
+        d = self.detect()
+        self.assertEqual(d["info"]["last_game"]["status"], "unknown")
+        self.assertFalse(any("读了别人的存档" in x for x in d["warnings"]))
 
 
 if __name__ == "__main__":

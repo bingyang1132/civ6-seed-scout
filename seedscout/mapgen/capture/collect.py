@@ -202,8 +202,10 @@ def hid_enabled(*blocks):
 
 def script_spec(script, hid_on=None):
     """session.py script spec of the game's MAP_SCRIPT: MOD:<file> when Harmony in Diversity was enabled in that
-    game (hid_on True, or unknown = the old behaviour) and its Maps folder has the file, else XP2:<file> (the game's
-    own Gathering Storm script; session.find_script also looks in the other DLC packs' Maps folders)."""
+    game (hid_on True, or unknown = the old behaviour) and its Maps folder has the file; MOD:<file> as well when HID
+    was enabled and the file is one of the game's own scripts (Fractal.lua, ...): HID's Maps/Utility files replace
+    its includes in the game (session.find_script); else XP2:<file> (the game's own Gathering Storm script;
+    session.find_script also looks in the other DLC packs' Maps folders)."""
     if not script:
         return None
     base = os.path.basename(str(script).replace("\\", "/"))
@@ -215,7 +217,7 @@ def script_spec(script, hid_on=None):
         hd = os.path.join(_env.current().hid_dir() or "", "Maps") if _env.current().hid_dir() else HD_MAPS
     except Exception:  # noqa: BLE001
         pass
-    if os.path.exists(os.path.join(hd, base)):
+    if os.path.exists(os.path.join(hd, base)) or hid_on is True:
         return "MOD:" + base
     return "XP2:" + base
 

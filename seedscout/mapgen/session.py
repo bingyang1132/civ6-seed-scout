@@ -202,13 +202,16 @@ def dlc_script_dirs():
 
 
 def find_script(which, name, dirs=None):
-    """Path of a map script spec <which>:<name>. MOD / XP2 / BASE: first hit in include_dirs(which); an XP2 script
-    that the game's DLC\\Expansion2 and Base folders do not have is then looked up in the other DLC packs
-    (dlc_script_dirs). Raises FileNotFoundError."""
+    """Path of a map script spec <which>:<name>. MOD / XP2 / BASE: first hit in include_dirs(which); an XP2 or MOD
+    script that none of those folders has is then looked up in the other DLC packs (dlc_script_dirs). MOD = a game
+    with Harmony in Diversity: HID's Maps/*.lua replace the game's scripts of the same name, and the game's own
+    scripts HID does not replace (Fractal, InlandSea, Island_Plates, Shuffle, Tilted_Axis, ...) run from the
+    Expansion2 / Base / DLC folders with HID's Maps/Utility includes (its ImportFiles "DL_MapGeneration", criteria
+    Expansion2). Raises FileNotFoundError."""
     for d in dirs or include_dirs(which):
         if os.path.isfile(os.path.join(d, name)):
             return os.path.join(d, name)
-    if which == "XP2" and os.path.basename(name) == name:
+    if which in ("XP2", "MOD") and os.path.basename(name) == name:
         for d in dlc_script_dirs():
             if os.path.isfile(os.path.join(d, name)):
                 return os.path.join(d, name)

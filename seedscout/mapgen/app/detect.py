@@ -27,6 +27,7 @@ _ENGINE_PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ENGINE_PKG not in sys.path:
     sys.path.append(_ENGINE_PKG)
 import env as engine_env  # noqa: E402
+import lastgame  # noqa: E402  (mapgen/app/lastgame.py: the last game's mod set from Modding.log)
 
 _reg_value = engine_env._reg_value
 documents_dir = engine_env.documents_dir
@@ -55,7 +56,177 @@ def check_game_dir(p):
         c.append(_check("DLC\\Expansion2（风云变幻）", os.path.isdir(os.path.join(p, "DLC", "Expansion2"))))
         c.append(_check("CivilizationVI.exe", any(os.path.isfile(os.path.join(p, e)) for e in EXE_REL), True,
                         "未找到 CivilizationVI.exe（只影响显示游戏版本）"))
+        b = gamecore_build(p)["status"]
+        if b == "ok":
+            c.append(_check("游戏版本 %s（核心文件校验一致）" % GAME_BUILD, True))
+        elif b == "mismatch":
+            c.append(_check("", False, False, "不是刷图器适配的 %s（核心文件校验不一致）" % GAME_BUILD))
+        elif b == "missing":
+            c.append(_check("", False, False, "缺少 %s（风云变幻的游戏核心文件）" % GAMECORE_NAME))
+        else:
+            c.append(_check("", False, True, "读不到 %s，没能确认游戏版本" % GAMECORE_NAME))
     return c
+
+
+# ------------------------------------------------------------------ game build
+# The engine calls functions of the game's GameCore DLL at fixed offsets that only fit one build. The authoritative
+# check (native/gamecore_host.py: a hash over a few bytes at those offsets) runs after the DLL is loaded by the
+# engine; gamecore_build() computes the same hash from the file on disk, so the environment check can tell before
+# a run whose maps would all fail.
+GAME_BUILD = "1.0.12.74"
+GAMECORE_NAME = os.path.basename(engine_env.GAMECORE_REL)
+_BUILD_CACHE = {}
+
+
+def _build_checker():
+    """native/gamecore_host.py (a sibling directory of mapgen/), imported on first use."""
+    nd = os.path.join(os.path.dirname(_ENGINE_PKG), "native")
+    if nd not in sys.path:
+        sys.path.append(nd)
+    import gamecore_host
+    return gamecore_host
+
+
+def _file_build_ok(path):
+    """True when the DLL file is the supported build (OSError: unreadable; ValueError: not a usable PE image)."""
+    g = _build_checker()
+    return g.build_ok(g.build_hash_of_file(path))
+
+
+def gamecore_build(game_dir):
+    """Supported-build check of <game_dir>\\DLC\\Expansion2\\...\\GameCore_XP2_FinalRelease.dll from the file (the
+    DLL is not loaded). Cached by (path, mtime, size).
+    -> {"status": "ok" | "mismatch" | "missing" | "error" | "nogame", "dll": path or None, "error": text or None}
+    mismatch also covers a file that is not a usable PE image (damaged / truncated): the engine cannot use it either."""
+    if not game_dir or not os.path.isdir(game_dir):
+        return {"status": "nogame", "dll": None, "error": None}
+    dll = os.path.join(game_dir, engine_env.GAMECORE_REL)
+    try:
+        st = os.stat(dll)
+    except FileNotFoundError:
+        return {"status": "missing", "dll": dll, "error": None}
+    except OSError as e:
+        return {"status": "error", "dll": dll, "error": "%s: %s" % (type(e).__name__, e)}
+    key = (os.path.normcase(os.path.abspath(dll)), st.st_mtime_ns, st.st_size)
+    if key not in _BUILD_CACHE:
+        try:
+            res = {"status": "ok" if _file_build_ok(dll) else "mismatch", "dll": dll, "error": None}
+        except ValueError as e:
+            res = {"status": "mismatch", "dll": dll, "error": str(e)}
+        except Exception as e:  # noqa: BLE001  (unreadable file, checker not importable ...)
+            res = {"status": "error", "dll": dll, "error": "%s: %s" % (type(e).__name__, e)}
+        _BUILD_CACHE[key] = res
+    return dict(_BUILD_CACHE[key])
+
+
+def _update_hint(platform):
+    store = "Epic 游戏库" if platform == "Epic" else "Steam"
+    return "请在 %s 里把文明6更新到最新版本（不要选测试分支）" % store
+
+
+def build_message(build, exe_version, platform=None):
+    """Chinese warning for a game build the engine cannot use, or None (ok / no game dir: reported elsewhere)."""
+    s = build.get("status")
+    if s == "mismatch":
+        if exe_version and exe_version != GAME_BUILD:
+            return ("游戏版本不是刷图器适配的 %s（检测到 %s）：刷出来的图会全部出错或与游戏不一致。%s。"
+                    % (GAME_BUILD, exe_version, _update_hint(platform)))
+        if exe_version:          # the program says 1.0.12.74 but the DLL differs
+            return ("游戏核心文件 %s 和刷图器适配的 %s 不一致（游戏程序版本是 %s）：刷出来的图会全部出错或与游戏不一致。"
+                    "文件可能被修改或损坏，请在 %s 里“验证游戏文件完整性”。"
+                    % (GAMECORE_NAME, GAME_BUILD, exe_version, "Epic 游戏库" if platform == "Epic" else "Steam"))
+        return ("游戏核心文件 %s 不是刷图器适配的 %s 版本（没能读出游戏程序版本）：刷出来的图会全部出错或与游戏不一致。"
+                "%s；已经是最新版时请“验证游戏文件完整性”。" % (GAMECORE_NAME, GAME_BUILD, _update_hint(platform)))
+    if s == "missing":
+        return ("没有找到游戏核心文件 %s：刷图需要文明6 风云变幻（DLC Expansion2），否则刷出来的图会全部出错。"
+                "请确认安装了风云变幻，并“验证游戏文件完整性”。" % build.get("dll"))
+    if s == "error":
+        return ("读不到游戏核心文件 %s（%s），没能确认游戏版本是不是刷图器适配的 %s。如果刷出来的图全部出错，"
+                "请先检查游戏版本。" % (build.get("dll"), build.get("error"), GAME_BUILD))
+    return None
+
+
+def build_blocks_run(build):
+    """True when every map of a run would fail on this build (mismatch / missing DLL). AUTOCIV_SKIP_BUILD_CHECK=1
+    (the engine's own override of its build check) lets a mismatching build through."""
+    s = build.get("status")
+    return s == "missing" or (s == "mismatch" and os.environ.get("AUTOCIV_SKIP_BUILD_CHECK") != "1")
+
+
+# ------------------------------------------------------------------ Harmony in Diversity version
+# Versions the engine was compared with tile by tile against real games (the HID captures in
+# mapgen/capture/captures were all played with 2.2). The modinfo version alone does not tell builds apart: HID
+# changed its map scripts within 2.2. Older HID map scripts drew from Lua's own math.random, which the map seed
+# does not seed, so copied seeds gave a different map (fixed in HID's map scripts by using the map RNG); such a
+# script is detected directly.
+HID_VERIFIED = ("2.2",)
+_MATH_RANDOM_RX = re.compile(r"\bmath\.random\s*\(")
+_HID_SCAN_CACHE = {}
+
+
+def version_tuple(v):
+    """'2.2' -> (2, 2); None when the text is not a dotted number."""
+    m = re.fullmatch(r"\s*v?(\d+(?:\.\d+)*)\s*", v or "")
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def _vcmp(a, b):
+    n = max(len(a), len(b))
+    a, b = a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
+    return (a > b) - (a < b)
+
+
+def hid_math_random(hid_dir):
+    """Number of math.random( calls (outside -- comment lines) in HID's Maps\\**\\*.lua; cached per file state."""
+    files = []
+    for f in glob.glob(os.path.join(hid_dir or "", "Maps", "**", "*.lua"), recursive=True):
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        files.append((f, st.st_mtime_ns, st.st_size))
+    key = (os.path.normcase(hid_dir or ""), tuple(sorted(files)))
+    if key not in _HID_SCAN_CACHE:
+        n = 0
+        for f, _t, _s in files:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        s = line.lstrip()
+                        if not s.startswith("--"):
+                            n += len(_MATH_RANDOM_RX.findall(s.split("--", 1)[0]))
+            except OSError:
+                pass
+        _HID_SCAN_CACHE.clear()
+        _HID_SCAN_CACHE[key] = n
+    return _HID_SCAN_CACHE[key]
+
+
+def hid_version_check(hid_dir, version):
+    """-> {"version", "verified": [...], "status": "verified" | "newer" | "older" | "unknown", "math_random": n,
+    "notes": [Chinese warnings]}. Only evidence-based notes: a version never compared with real games, and map
+    scripts that still use math.random (the old copied-seed problem)."""
+    out = {"version": version, "verified": list(HID_VERIFIED), "status": "unknown", "math_random": 0, "notes": []}
+    if not hid_dir:
+        return out
+    vt, known = version_tuple(version), [version_tuple(v) for v in HID_VERIFIED]
+    if vt is not None:
+        if any(_vcmp(vt, k) == 0 for k in known):
+            out["status"] = "verified"
+        elif all(_vcmp(vt, k) > 0 for k in known):
+            out["status"] = "newer"
+            out["notes"].append("未验证过的和而不同版本 %s（刷图器只与 %s 版逐格对比过）：结果可能与游戏不一致。"
+                                % (version, "、".join(HID_VERIFIED)))
+        else:
+            out["status"] = "older"
+            out["notes"].append("和而不同版本 %s 比刷图器验证过的 %s 旧：结果可能与游戏不一致。请把和而不同更新到最新版。"
+                                % (version, "、".join(HID_VERIFIED)))
+    out["math_random"] = n = hid_math_random(hid_dir)
+    if n:
+        out["notes"].append("这份和而不同是旧版本：它的地图脚本里还有 %d 处 math.random（不受地图种子控制），"
+                            "这样的旧版本把种子复制进游戏也开不出同一张图，刷图结果会和游戏里不一样。"
+                            "请把和而不同更新到最新版。" % n)
+    return out
 
 
 def check_mods_dir(p):
@@ -215,15 +386,16 @@ def saved_vanilla_dbs(home):
 _REMEMBERED = {}
 
 
-def remember_dbs(gameplay_db, config_db, home):
+def remember_dbs(gameplay_db, config_db, home, game=None):
     """Keep a copy of the live cache DBs while they hold a usable game (HID or vanilla Gathering Storm, the caller
     checks): the game overwrites them with base-game data as soon as it is started again (main menu), and the
     roller then falls back to this copy (saved_dbs). Once per (file, mtime); files younger than 20 s are left for
-    the next call (the game may still be writing)."""
-    return remember_hid_dbs(gameplay_db, config_db, home)
+    the next call (the game may still be writing). game: the game that wrote the DBs (lastgame.game_of_db), kept
+    next to the copy so the copy's mod set can still be checked later."""
+    return remember_hid_dbs(gameplay_db, config_db, home, game)
 
 
-def remember_hid_dbs(gameplay_db, config_db, home):
+def remember_hid_dbs(gameplay_db, config_db, home, game=None):
     """Keep a copy of the live cache DBs (old name of remember_dbs; the copy is the same for both profiles).
     Once per (file, mtime); files younger than 20 s are left for the next call (the game may still be writing)."""
     try:
@@ -231,9 +403,10 @@ def remember_hid_dbs(gameplay_db, config_db, home):
         key = (gameplay_db, st.st_mtime, st.st_size)
         if key in _REMEMBERED or time.time() - st.st_mtime < 20 or not os.path.isfile(config_db or ""):
             return
-        engine_env.snapshot_dbs(engine_env.Env(explicit={"gameplay_db": gameplay_db, "config_db": config_db}),
-                                root=os.path.join(home, "db_snapshots"))
+        snap = engine_env.snapshot_dbs(engine_env.Env(explicit={"gameplay_db": gameplay_db, "config_db": config_db}),
+                                       root=os.path.join(home, "db_snapshots"))
         _REMEMBERED[key] = True
+        lastgame.write_record(snap.get("dir"), game)
     except Exception:  # noqa: BLE001  (best effort: a failed copy only means no fallback later)
         pass
 
@@ -469,9 +642,12 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     # other mod set) the newest kept copy of the active profile is used. A manually set path is never replaced.
     saved, live_g = None, eff["gameplay_db"]
     live_kind = classify_db(live_g[0]) if live_g[0] else ""
+    # the game that wrote the live cache DB, when the game's Modding.log can vouch for it (mod set, loaded save?)
+    live_game = (lastgame.game_of_db(os.path.join(user, "Logs", lastgame.LOG_NAME), live_g[0])
+                 if user and live_g[0] and live_g[1] != "manual" else None)
     if live_g[1] != "manual":
         if live_kind in PROFILES and eff["config_db"][0]:
-            remember_dbs(live_g[0], eff["config_db"][0], home)
+            remember_dbs(live_g[0], eff["config_db"][0], home, live_game)
         if live_kind != profile:
             saved = saved_dbs(home, profile)
             if saved:
@@ -493,17 +669,33 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     gd = eff["game_dir"][0]
     exe = next((os.path.join(gd, e) for e in EXE_REL if gd and os.path.isfile(os.path.join(gd, e))), None)
     info["game_version"] = file_version(exe) if exe else None
+    info["game_build"] = dict(gamecore_build(gd), expected=GAME_BUILD)
+    bm = build_message(info["game_build"], info["game_version"], info.get("platform"))
+    if bm:
+        warnings.append(bm)
     user = eff["user_dir"][0]
     mods_sqlite = os.path.join(user, "Mods.sqlite") if user else None
     t_mods = _mtime(mods_sqlite) if mods_sqlite else None
-    dbs = {}
+    dbs, stale = {}, set()
     for k in ("gameplay_db", "config_db"):
         t = _mtime(eff[k][0]) if eff[k][0] else None
         dbs[k] = {"path": eff[k][0], "mtime": _fmt(t), "age_hours": round((time.time() - t) / 3600, 1) if t else None}
         if t and t_mods and t < t_mods - 60 and eff[k][1] != "saved":
+            stale.add(k)
             warnings.append("%s（%s）早于 Mods.sqlite（%s）：上次开局之后改过模组设置，数据库可能不是当前模组组合。"
                             "请进游戏开一局（到第一回合即可）再回来刷新。" % (FIELD_LABELS[k], _fmt(t), _fmt(t_mods)))
     info["databases"] = dbs
+    # mod set of the game behind the effective gameplay DB vs the selected mod group (a loaded save brings its own)
+    src = eff["gameplay_db"][1]
+    if src == "saved":
+        info["last_game"] = lastgame.check(lastgame.read_record(os.path.dirname(eff["gameplay_db"][0])),
+                                           mods_sqlite, "saved")
+    else:
+        info["last_game"] = lastgame.check(live_game if src != "manual" else None, mods_sqlite, "live")
+    info["last_game_text"] = lastgame.summary(info["last_game"])
+    lm = lastgame.message(info["last_game"])
+    if lm and "gameplay_db" not in stale:       # the older-than-Mods.sqlite reminder already says "start a game"
+        warnings.append(lm)
     info["saved_hid"] = saved if profile == "hid" else None
     info["saved_vanilla"] = saved if profile == "vanilla" else None
     live_ok = live_g[1] != "manual" and live_g[0] and os.path.isfile(live_g[0])
@@ -536,6 +728,10 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     elif en is not None and profile == "vanilla":
         warnings.append("和而不同在当前模组组（%s）里没有启用，所以按原版模式刷图。要刷和而不同的图，请在游戏的模组管理器里启用它。"
                         % en["group"])
+    main = next((h for h in info["hid"] if h.get("main")), None)
+    info["hid_check"] = hid_version_check(info["hid_dir"], main.get("version") if main else None)
+    if profile == "hid":      # the HID version matters only when its map scripts and data are used
+        warnings.extend(info["hid_check"]["notes"])
     reg = load_postpass_registry(eff["engine_dir"][0])
     info["registry_error"] = reg["error"]
     info["map_mods"] = map_mod_status(reg, eff["workshop_dir"][0], eff["mods_dir"][0], en)
