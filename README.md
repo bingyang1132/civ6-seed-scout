@@ -15,6 +15,7 @@
 
 - 批量刷图：选地图脚本（千河 Rivers、大草原 Great_Steppe 等）、尺寸、你的领袖、种子范围、并行数。
 - 地图高级设置：世界纪元、温度、降雨量、海平面、资源、启动位置，按地图脚本提供，与游戏“高级设置”一致（非默认设置的图尚未与实机对比）。
+- 关键城邦一定出现：选上的城邦刷出的每张图都一定有，拿到种子按默认设置开局即可，不用在游戏里设城邦。
 - 筛选和打分：出生点附近的关键城邦、异大陆、海洋、淡水、河流、自然奇观、战略资源、山脉格、
   和而不同（Harmony in Diversity）的行业资源等，见 [docs/filters.md](docs/filters.md)。
 - 每张图的详细报告：出生点 9 环逐格（地形、地貌、河流、资源）、全部文明和城邦、全图缩略图。
@@ -51,7 +52,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.4.2       # 打包 dist\Civ6SeedScout-0.4.2-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.4.3       # 打包 dist\Civ6SeedScout-0.4.3-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`
@@ -80,6 +81,8 @@ It contains no game files: at run time it reads the game, mods and cache databas
 ### Features
 
 - Bulk rolling: map script (Rivers, Great_Steppe, ...), size, your leader, seed ranges, parallel workers.
+- Key city-states are guaranteed: every map of a batch contains the city-states you pick, so a seed can be
+  played with default game settings.
 - Filters and scoring: key city-states near the start, foreign continents, sea, fresh water, rivers, natural
   wonders, strategic resources, mountain tiles, Harmony in Diversity industry resources
   ([docs/filters.md](docs/filters.md)).

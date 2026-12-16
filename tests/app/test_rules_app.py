@@ -97,6 +97,22 @@ class BuildSpecTest(unittest.TestCase):
         off = dict(r("city_state", key=True), on=False)
         FS.build_spec(form(off), CS, LISTS)
 
+    def test_repeated_picks_count_once(self):
+        # a request page that could not re-render stored one click per pick: the saved request (last request /
+        # preset) holds the same key city state and the same picked type many times
+        many = ["CIVILIZATION_GENEVA"] * 40 + ["CIVILIZATION_KABUL", "CIVILIZATION_GENEVA"]
+        f = form(r("city_state", types=["CIVILIZATION_KABUL"] * 5, key=True), keys=many)
+        sp = FS.build_spec(f, CS, LISTS)               # 42 entries but 2 distinct: not over the limit of 30
+        self.assertEqual(sp["key_city_states"], ["CIVILIZATION_GENEVA", "CIVILIZATION_KABUL"])
+        self.assertEqual(sp["rules"][0]["sel"]["types"], ["CIVILIZATION_KABUL"])
+        # stored forms are cleaned when served back to the page
+        self.assertEqual(FS.upgrade_form(f)["key_city_states"], ["CIVILIZATION_GENEVA", "CIVILIZATION_KABUL"])
+        # a share code made from such a form decodes clean
+        back = FS.parse_rules_code(FS.rules_code(sp), CS, LISTS)
+        self.assertEqual(back["key_city_states"], ["CIVILIZATION_GENEVA", "CIVILIZATION_KABUL"])
+        with self.assertRaises(FS.SpecError):         # more than 30 distinct ones is still refused
+            FS.build_spec(form(keys=["CIVILIZATION_X%d" % i for i in range(31)]))
+
     def test_usages_need_hid_data(self):
         lists = dict(LISTS, industry_categories=[])
         with self.assertRaises(FS.SpecError):

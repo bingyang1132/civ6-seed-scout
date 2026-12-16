@@ -343,7 +343,8 @@ def upgrade_form(form, valid_lists=None):
     """Any stored filter form -> version-2 form {"version": 2, "rules", "key_city_states"} (+ "upgraded": True when
     it was converted from version 1). Never raises: an unconvertible old form gives no rules and "upgrade_error"."""
     form = form if isinstance(form, dict) else {}
-    keys = [k for k in (form.get("key_city_states") or []) if isinstance(k, str)]
+    keys = form.get("key_city_states")
+    keys = list(dict.fromkeys(k for k in keys if isinstance(k, str))) if isinstance(keys, list) else []   # older saves: one pick stored several times
     if not is_legacy_form(form):
         out = {"version": 2, "rules": form.get("rules") if isinstance(form.get("rules"), list) else [],
                "key_city_states": keys}
@@ -375,9 +376,11 @@ def build_spec(form, valid_city_states=None, valid_lists=None):
     if form.get("version", 2) != 2:
         raise SpecError("筛选条件版本 %r 不支持" % form.get("version"))
     keys = form.get("key_city_states") or []
-    if not isinstance(keys, list) or len(keys) > 30 or not all(isinstance(k, str) for k in keys):
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
         raise SpecError("关键城邦应为列表")
-    keys = list(dict.fromkeys(k.strip() for k in keys if k.strip()))
+    keys = list(dict.fromkeys(k.strip() for k in keys if k.strip()))      # repeated picks count once
+    if len(keys) > 30:
+        raise SpecError("关键城邦最多 30 个")
     if valid_city_states is not None:
         bad = [k for k in keys if k not in valid_city_states]
         if bad:
@@ -494,19 +497,39 @@ def rule_hint(rule, ctx):
             notes.append(("bad", "不可能：整张图只有 %d 个自然奇观" % nw))
             p = 0.0
     elif kind == "city_state":
+        # every map of a batch contains all key city states (seeds lacking one are dropped before generation,
+        # setup/keycs.py): named key city states are certain, the other city states fill the remaining slots
         n, pool = ctx.get("city_states") or 0, max(1, ctx.get("cs_pool") or 1)
-        frac = 1.0
+        keys = set(ctx.get("key_city_states") or [])
         named = set(s.get("types") or [])
         if s.get("key"):
-            named |= set(ctx.get("key_city_states") or [])
+            named |= keys
+        cats = set(s.get("categories") or [])
+        cat_of = ctx.get("cs_cat") or {}
+        in_cat = (lambda c: not cats or cat_of.get(c) in cats) if cat_of else (lambda c: True)  # noqa: E731
+        k = len(keys)
+        rest_n, rest_pool = max(0, n - k), max(1, pool - k)
         if named:
-            frac = min(1.0, len(named) / pool)
-        if s.get("categories"):
-            frac *= sum((ctx.get("cs_cat_frac") or {}).get(c, 0) for c in s["categories"]) or 0
-        per = n * frac / land
-        if named:
-            notes.append(("info", "每局随机 %d 个城邦（共 %d 种）：指定的城邦出现在本局的概率约 %d%%" % (
-                n, pool, round(100 * min(1.0, n * len(named) / pool)))))
+            sure = [c for c in named & keys if in_cat(c)]
+            other = [c for c in named - keys if in_cat(c)]
+            exp = len(sure) + rest_n * len(other) / rest_pool
+            if cats and not cat_of:
+                exp *= sum((ctx.get("cs_cat_frac") or {}).get(c, 0) for c in cats) or 0
+            if named & keys:
+                notes.append(("info", "关键城邦每张图都有（刷图时已丢掉缺关键城邦的种子）"))
+            if named - keys:
+                notes.append(("info", "每局随机 %d 个城邦（共 %d 种）：指定的非关键城邦出现在本局的概率约 %d%%" % (
+                    n, pool, round(100 * min(1.0, rest_n * len(named - keys) / rest_pool)))))
+        elif cats:
+            frac = sum((ctx.get("cs_cat_frac") or {}).get(c, 0) for c in cats) or 0
+            if cat_of and keys:
+                kc = sum(1 for c in keys if in_cat(c))
+                exp = kc + rest_n * max(0.0, frac * pool - kc) / rest_pool
+            else:
+                exp = n * frac
+        else:
+            exp = n
+        per = exp / land
     elif kind == "major":
         per = max(0, (ctx.get("majors") or 2) - 1) / land
     if per is not None and p is None:
@@ -538,7 +561,9 @@ def hint_context(lists, size, majors=None, city_states=None, key_city_states=())
     return {"W": ms["W"], "H": ms["H"], "natural_wonders": ms.get("natural_wonders") or 0,
             "wonder_types": len(lists.get("natural_wonders") or []) or 1, "majors": majors or 8,
             "city_states": city_states if city_states is not None else 12, "cs_pool": len(cs) or 1,
-            "cs_cat_frac": {k: v / max(1, len(cs)) for k, v in cats.items()}, "key_city_states": list(key_city_states)}
+            "cs_cat_frac": {k: v / max(1, len(cs)) for k, v in cats.items()},
+            "cs_cat": {e.get("key"): e.get("cat") for e in cs if isinstance(e, dict) and e.get("key")},
+            "key_city_states": list(key_city_states)}
 
 
 def hints(spec, ctx):

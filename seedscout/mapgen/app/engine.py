@@ -89,6 +89,50 @@ def map_options_arg(opts):
     return ",".join(out)
 
 
+def keycs_module():
+    """mapgen/setup/keycs.py (key city states: fast presence check, scan, estimates)."""
+    d = os.path.join(os.path.dirname(paths.APP_DIR), "setup")
+    if d not in sys.path:
+        sys.path.append(d)
+    import keycs
+    return keycs
+
+
+def run_city_states(gameplay_db):
+    """City-state civs of a gameplay DB in definition (rowid) order, as the game draws them."""
+    import sqlite3
+    con = engine_env.connect_ro(gameplay_db)
+    try:
+        return [r[0] for r in con.execute("select CivilizationType from Civilizations where "
+                                          "StartingCivilizationLevelType='CIVILIZATION_LEVEL_CITY_STATE' order by rowid")]
+    except sqlite3.Error as e:
+        raise EngineError("读取城邦列表失败：%s" % e)
+    finally:
+        con.close()
+
+
+def required_keys(spec):
+    """Key city states every map of the run must contain ([] = none: no key city state picked, runs made before
+    this check, favourites regenerated as they were)."""
+    if not spec.get("require_keys"):
+        return []
+    return list((spec.get("filter") or {}).get("key_city_states") or [])
+
+
+def key_filter(spec):
+    keys = required_keys(spec)
+    if not keys:
+        return None
+    kc = keycs_module()
+    return kc.KeyFilter(keys, run_city_states(spec["paths"]["gameplay_db"]), spec["majors"], bool(spec.get("human")),
+                        spec["city_states"])
+
+
+def read_key_scan(d):
+    """<run>/key_scan.json (written by roll.py or LocalEngine) or None."""
+    return _read_json(os.path.join(d, "key_scan.json"))
+
+
 def _read_jsonl(path):
     rows = []
     try:
@@ -274,14 +318,29 @@ class LocalEngine:
         os.makedirs(os.path.join(d, "maps"))
         os.makedirs(os.path.join(d, "logs"))
         prepare_data(spec, d)
-        pairs = make_seed_pairs(spec["seeds"])
+        sd = spec["seeds"]
+        scan = None
+        kf = key_filter(spec)
+        if kf is not None:
+            bad = kf.problems((spec.get("key_names") or {}).get)
+            if bad:
+                raise EngineError("关键城邦无法凑齐：" + "；".join(bad))
+        if kf is not None and sd["mode"] in ("random", "fixed_map"):
+            # random seeds are drawn (in the run thread) until `count` of them contain every key city state; the
+            # draw is seeded, so a resume finds the same pairs
+            scan = {"rng_seed": random.SystemRandom().randint(1, 2 ** 31 - 1)}
+            pairs = [None] * sd["count"]
+        else:
+            pairs = make_seed_pairs(sd)
         meta = {"id": run_id, "engine": self.name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "spec": spec,
                 "pairs": pairs}
+        if scan:
+            meta["key_scan"] = scan
         _write_json(os.path.join(d, "run.json"), meta)
         _write_json(os.path.join(d, "filter.json"), spec["filter"])
         if spec.get("mod_list") is not None:
             _write_json(os.path.join(d, "mod_list.json"), spec["mod_list"])
-        self._launch(run_id, d, spec, pairs)
+        self._launch(run_id, d, spec, pairs, scan)
         return run_id
 
     def resume(self, run_id):
@@ -292,7 +351,8 @@ class LocalEngine:
         meta = _read_json(os.path.join(d, "run.json"))
         if not meta:
             raise EngineError("run.json 缺失")
-        self._launch(run_id, d, meta["spec"], [tuple(p) for p in meta["pairs"]])
+        scan = meta.get("key_scan")
+        self._launch(run_id, d, meta["spec"], [] if scan else [tuple(p) for p in meta["pairs"]], scan)
 
     def stop(self, run_id):
         r = self.active.get(run_id)
@@ -317,7 +377,7 @@ class LocalEngine:
         prog = {"total": total, "done": done, "passed": sum(1 for r in rows if r.get("status") == "pass"),
                 "skipped": sum(1 for r in rows if r.get("status") == "skipped"),
                 "errors": sum(1 for r in rows if r.get("status") == "error"), "maps_per_min": None, "eta_s": None,
-                "error_summary": error_summary(rows)}
+                "error_summary": error_summary(rows), "key_scan": read_key_scan(d)}
         r = self.active.get(run_id)
         if r and st == "running" and r.done_this_session:
             el = time.time() - r.t_start
@@ -434,10 +494,13 @@ class LocalEngine:
         s.update(kw)
         _write_json(os.path.join(d, "state.json"), s)
 
-    def _launch(self, run_id, d, spec, pairs):
+    def _launch(self, run_id, d, spec, pairs, scan=None):
         # maps that errored are generated again (a resume retries them; the new row replaces the old one)
         done = {r.get("tag") for r in self._rows(d) if r.get("status") != "error"}
-        todo = [(m, g) for m, g in pairs if tag_of(m, g) not in done]
+        if scan:            # random seeds containing every key city state, found lazily in the run thread
+            todo = ((m, g) for m, g in self._scan_pairs(d, spec, scan) if tag_of(m, g) not in done)
+        else:
+            todo = [(m, g) for m, g in pairs if tag_of(m, g) not in done]
         r = _Run(run_id, d, spec, pairs)
         self._set_state(d, "running")
         r.thread = threading.Thread(target=self._drive, args=(r, todo), daemon=True, name="run-" + run_id)
@@ -445,10 +508,36 @@ class LocalEngine:
             self.active[run_id] = r
         r.thread.start()
 
+    @staticmethod
+    def _scan_pairs(d, spec, scan):
+        """(map seed, game seed) pairs of a random / fixed-map run whose game contains every key city state:
+        drawn from random.Random(scan["rng_seed"]) like make_seed_pairs draws them (same rng -> same pairs on
+        resume); counts in <run>/key_scan.json."""
+        kf = key_filter(spec)
+        kc = keycs_module()
+        rnd = random.Random(scan["rng_seed"])
+        sd = spec["seeds"]
+        if sd["mode"] == "fixed_map":
+            draw = lambda: (sd["map_seed"], rnd.randint(1, 2 ** 31 - 1))  # noqa: E731
+        else:
+            draw = lambda: (rnd.randint(1, 2 ** 31 - 1), rnd.randint(1, 2 ** 31 - 1))  # noqa: E731
+        log = kc.ScanLog(os.path.join(d, "key_scan.json"), kf, sd["count"])
+        try:
+            for m, g in kc.scan(draw, kf, sd["count"], log.stats, derive_game=lambda v: v[1]):
+                log.note_pair(True)
+                log.write()
+                yield m, g
+        finally:
+            log.write(final=True)
+
     def _drive(self, r, todo):
         try:
             with ThreadPoolExecutor(max_workers=max(1, int(r.spec.get("workers") or 1))) as ex:
-                futs = [ex.submit(self._one, r, m, g) for m, g in todo]
+                futs = []
+                for m, g in todo:      # a generator when the seeds are being found (key city states)
+                    if r.stop_flag.is_set():
+                        break
+                    futs.append(ex.submit(self._one, r, m, g))
                 for f in futs:
                     try:
                         f.result()
@@ -519,6 +608,15 @@ class LocalEngine:
                 if rc != 0 or not os.path.isfile(players):
                     raise self._step_error("resolve_players", rc, out, to, 120)
                 pj = _read_json(players) or {}
+                keys = required_keys(sp)
+                if keys:
+                    have = {x.get("civ") for x in pj.get("minors") or []}
+                    miss = [k for k in keys if k not in have]
+                    if miss:            # a given seed pair whose game lacks a key city state: not generated
+                        zh = sp.get("key_names") or {}
+                        row.update(status="skipped", reason="缺少关键城邦：" + "、".join(zh.get(k, k) for k in miss),
+                                   missing_key_city_states=miss)
+                        return
                 ocean = set(sp.get("ocean_start_leaders") or [])
                 row["human_leader"] = (pj.get("majors") or [{}])[0].get("leader")
                 # ocean-start leaders (Kupe) are generated like everyone else, as an AI and as the human
@@ -612,6 +710,8 @@ class RollEngine(LocalEngine):
                 f.write("".join("%d %d\n" % (m, g) for m, g in pairs))
             cmd += ["--pairs", "@" + os.path.join(d, "pairs.txt")]
         cmd += ["--key", ",".join(spec["filter"].get("key_city_states") or [])]
+        if required_keys(spec):         # every map contains the key city states (seeds lacking one: not generated)
+            cmd += ["--require-keys"]
         cmd += ["--gameplay-db", P["gameplay_db"], "--config-db", P["config_db"], "--no-snapshot"]
         if P.get("leader_values"):
             cmd += ["--leader-values", P["leader_values"]]
@@ -782,7 +882,7 @@ def roll_available(engine_dir):
         return False, str(e)
     need = ["--out", "--filter", "--workers", "--keep-all", "--rng-seed", "--map-seeds", "--game-seeds", "--count",
             "--majors", "--city-states", "--human", "--key", "--post-mods", "results.jsonl", "--pairs", "--mod-list",
-            "--no-snapshot", "--leader-values", "env.add_cli_args"]
+            "--no-snapshot", "--leader-values", "env.add_cli_args", "--require-keys"]
     miss = [n for n in need if n not in src]
     if miss:
         return False, "roll.py 缺少接口：" + ", ".join(miss)

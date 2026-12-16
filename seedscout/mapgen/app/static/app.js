@@ -153,14 +153,14 @@ $("#envbadge").addEventListener("keydown", ev => {
 $("#env-save").addEventListener("click", async () => {
   const p = {};
   $$("#env-fields input[data-field]").forEach(i => p[i.dataset.field] = i.value.trim());
-  try { const j = await api("/api/config/paths", {paths: p}); setMsg($("#env-msg"), "已保存", true); await loadEnv(); META = null; }
+  try { const j = await api("/api/config/paths", {paths: p}); setMsg($("#env-msg"), "已保存", true); await loadEnv(); await reloadMeta(); }
   catch (e) { setMsg($("#env-msg"), e.message, false); }
 });
 $("#engine-save").addEventListener("click", async () => {
   try { await api("/api/config/engine", {engine: $("#engine-sel").value}); await loadEnv(); setMsg($("#engine-msg"), "已保存", true); }
   catch (e) { setMsg($("#engine-msg"), e.message, false); }
 });
-$("#env-refresh").addEventListener("click", async () => { await loadEnv(true); setMsg($("#env-msg"), "已重新检测", true); });
+$("#env-refresh").addEventListener("click", async () => { await loadEnv(true); await reloadMeta(); setMsg($("#env-msg"), "已重新检测", true); });
 
 // ------------------------------------------------------------------ mods
 function renderMods(j) {
@@ -209,12 +209,21 @@ async function loadMeta() {
   applyRequest(META.last_request || defaultRequest());
   renderLeaders(); renderCS();
 }
+// after a path change: the form data (scripts, leaders, city states, lists) may differ, so load it again; the form
+// being edited is kept when the profile is the same (META used to be set to null here, which broke every later
+// render of the request page until a reload while clicks still changed the state)
+async function reloadMeta() {
+  const prof = META && META.profile, cur = META ? readRequest() : null;
+  await loadMeta();
+  if (cur && META.profile === prof) applyRequest(cur);
+}
+const uniq = a => [...new Set(Array.isArray(a) ? a : [])];
 // ---- rule builder (filters.py version-2 rules; catalog = META.rule_ui from app/filterspec.py)
 // RULES: [{id, on, or_prev, rule: {sel, region, agg, cmp, value, value2, mode, weight, soft, note}}]
 // consecutive rows with or_prev form one "任一" (OR) group.
 let RULES = [], CHECK = null, CHECK_T = null, TRIAL = null, PICKER = null;
 const listOf = src => ((META && META.lists) || {})[src] || [];
-const UI = () => META.rule_ui;
+const UI = () => META && META.rule_ui;
 const clone = o => JSON.parse(JSON.stringify(o));
 function newId() { let n = 1; const used = new Set(RULES.map(r => r.id)); while (used.has("r" + n)) n++; return "r" + n; }
 function rowsFromSpec(rules) {
@@ -230,6 +239,7 @@ function rowsFromSpec(rules) {
 }
 function mkRow(m, orPrev, on) {
   const r = clone(m); const id = r.id; delete r.id; delete r.on;
+  if (r.sel) for (const k of Object.keys(r.sel)) if (Array.isArray(r.sel[k])) r.sel[k] = uniq(r.sel[k]);   // older saves: one pick stored several times
   r.region = Object.assign({r: 0, from: 0, reach: "any"}, r.region || {});
   r.agg = Object.assign({fn: "count"}, r.agg || {});
   r.cmp = r.cmp || ">="; r.mode = r.mode || "hard"; r.soft = r.soft || "pass";
@@ -404,7 +414,7 @@ function renderPicker() {
 $("#picker-q").addEventListener("input", renderPicker);
 $("#picker-list").addEventListener("click", e => {
   const it = e.target.closest("[data-pv]"); if (!it || !PICKER) return;
-  const s = RULES[PICKER.i].rule.sel; s[PICKER.fk] = (s[PICKER.fk] || []).concat([it.dataset.pv]);
+  const s = RULES[PICKER.i].rule.sel; s[PICKER.fk] = uniq((s[PICKER.fk] || []).concat([it.dataset.pv]));
   renderRules(); scheduleCheck(); renderPicker();
 });
 document.addEventListener("mousedown", e => { if (PICKER && !e.target.closest("#picker") && !e.target.dataset.pick) { $("#picker").classList.add("hidden"); PICKER = null; } });
@@ -441,7 +451,7 @@ $("#rule-code-import").addEventListener("click", async () => {
   try {
     const j = await api("/api/rules/decode", {code: $("#rule-code").value});
     if (RULES.length && !confirm("用条件码里的条件替换当前全部条件？\n\n" + j.text)) return;
-    RULES = rowsFromSpec(j.filter.rules); KEYCS = (j.filter.key_city_states || []).slice();
+    RULES = rowsFromSpec(j.filter.rules); KEYCS = uniq(j.filter.key_city_states);
     renderRules(); renderCS(); scheduleCheck();
     $("#rule-paste-box").classList.add("hidden"); $("#rule-code").value = "";
     setMsg($("#rule-msg"), "已导入条件：" + j.text, true);
@@ -458,7 +468,23 @@ function scheduleCheck() {
 async function runCheck() {
   if (!META) return;
   try { CHECK = await api("/api/rules/check", {request: readRequest()}); } catch (e) { CHECK = {ok: false, error: e.message}; }
-  renderHints();
+  renderHints(); renderKeyEst();
+}
+// key city states: hit rate + estimated extra scan time per map (server: keycs estimate in /api/rules/check)
+function renderKeyEst() {
+  const el = $("#cs-est"); if (!el) return;
+  const k = CHECK && CHECK.ok ? CHECK.key_cs : null;
+  if (!KEYCS.length) { el.innerHTML = ""; return; }
+  if (!k) { el.innerHTML = '<span class="muted">正在估算命中率…</span>'; return; }
+  if (k.problems && k.problems.length) { el.innerHTML = k.problems.map(t => `<div class="bad">⚠ ${esc(t)}</div>`).join(""); return; }
+  const p = k.p, per = p > 0 ? 1 / p : null;
+  const rate = p >= 0.1 ? Math.round(100 * p) + "%" : p >= 0.001 ? (100 * p).toFixed(1) + "%" : (100 * p).toPrecision(2) + "%";
+  const t = k.seconds == null ? "-" : k.seconds < 90 ? Math.round(k.seconds) + " 秒" : Math.round(k.seconds / 60) + " 分钟";
+  let h = `每局 ${k.take} 个城邦（共 ${k.pool} 种）：随机种子里同时有这 ${k.k} 个关键城邦的约占 ${rate}` +
+    (per && per >= 1.5 ? `，平均每 ${per < 1e4 ? Math.round(per) : (per / 1e4).toFixed(1) + "万"} 个种子有 1 个符合；在后台先筛种子再生成，每张图${k.seconds < 1 ? "多花不到 1 秒" : "约多花 " + t}` : "，几乎不用额外时间") +
+    "。自己填的种子缺关键城邦时跳过，结果表里写明缺哪个。";
+  if (k.warn) h += `<div class="warn">⚠ ${esc(k.warn)}</div>`;
+  el.innerHTML = h;
 }
 const pct = (a, n) => n ? (100 * a / n < 10 ? (100 * a / n).toFixed(1) : Math.round(100 * a / n)) + "%" : "-";
 function renderHints() {
@@ -531,7 +557,10 @@ function defaultRequest() {
 $("#r-size").addEventListener("change", () => {
   const s = META.sizes.find(x => x.type === $("#r-size").value);
   if (s) { $("#r-majors").value = s.majors; $("#r-cs").value = s.city_states; }
+  scheduleCheck();
 });
+// the key city-state estimate depends on the counts of majors and city states
+["#r-majors", "#r-cs"].forEach(id => $(id).addEventListener("input", () => scheduleCheck()));
 function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? "（海上出生：有大洋的地图上出生在海里，按出生点筛选意义不大）" : ""}`; }
 function renderLeaders() {
   const q = $("#r-leader-q").value.trim().toLowerCase();
@@ -542,18 +571,20 @@ function renderLeaders() {
   $("#r-leader-cur").textContent = "当前：" + (cur ? leaderLabel(cur) : "随机");
 }
 $("#r-leader-q").addEventListener("input", renderLeaders);
-$("#r-leader").addEventListener("change", () => { LEADER = $("#r-leader").value; renderLeaders(); });
+$("#r-leader").addEventListener("change", () => { LEADER = $("#r-leader").value; renderLeaders(); scheduleCheck(); });
 function renderCS() {
+  if (!META) return;
   const q = $("#cs-q").value.trim().toLowerCase();
   const avail = META.city_states.filter(c => !KEYCS.includes(c.civ) && (!q || (c.zh + c.civ).toLowerCase().includes(q)));
   $("#cs-list").innerHTML = avail.slice(0, q ? 200 : 40).map(c => `<span class="chip" data-cs="${esc(c.civ)}">${esc(c.zh)}</span>`).join("") +
     (!q && avail.length > 40 ? `<span class="muted">…共 ${avail.length} 个，输入搜索</span>` : "");
   $("#cs-sel").innerHTML = KEYCS.length ? KEYCS.map(k => { const c = META.city_states.find(x => x.civ === k);
-    return `<span class="chip" data-cs="${esc(k)}" title="点击移除">★ ${esc(c ? c.zh : k)} ✕</span>`; }).join("") : '<span class="muted">未选择（城邦相关条件不检查）</span>';
+    return `<span class="chip" data-cs="${esc(k)}" title="点击移除">★ ${esc(c ? c.zh : k)} ✕</span>`; }).join("") : '<span class="muted">未选择（不限城邦；“只算关键城邦”的条件需要先选）</span>';
+  renderKeyEst();
   if (META && META.rule_ui) scheduleCheck();
 }
 $("#cs-q").addEventListener("input", renderCS);
-$("#cs-list").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS.push(c); renderCS(); } });
+$("#cs-list").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS = uniq(KEYCS.concat([c])); renderCS(); } });
 $("#cs-sel").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS = KEYCS.filter(x => x !== c); renderCS(); } });
 $$("input[name=seedmode]").forEach(r => r.addEventListener("change", seedModeUI));
 function seedModeUI() {
@@ -612,7 +643,7 @@ function applyRequest(r) {
   $("#r-count").value = s.count || 20; $("#r-mapseed").value = s.map_seed ?? ""; $("#r-pairs").value = s.pairs_text || "";
   const f = r.filter || {};
   RULES = rowsFromSpec(f.rules || []);
-  KEYCS = (f.key_city_states || []).slice();
+  KEYCS = uniq(f.key_city_states);   // older saves may hold one city state several times
   TRIAL = null; renderTrial();
   seedModeUI(); if (META) { renderLeaders(); renderCS(); renderRules(); scheduleCheck(); }
   if (f.upgrade_error) setMsg($("#rule-msg"), "旧版条件无法转换（" + f.upgrade_error + "），已清空条件", false);
@@ -699,12 +730,22 @@ async function pollRun(reset) {
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;
   $("#run-prog").innerHTML = `<b class="${r.status === "running" ? "warnc" : (r.status === "done" ? "ok" : (r.status === "failed" ? "bad" : ""))}">${esc(STATUS_ZH[r.status] || r.status)}</b> · 完成 ${p.done}/${p.total} · 通过 <span class="ok">${p.passed}</span> · 跳过 ${p.skipped} · 出错 ${p.errors ? `<a class="bad errlink" data-goerr title="查看出错原因">${p.errors}</a>` : 0}` +
-    (p.maps_per_min ? ` · ${p.maps_per_min} 张/分钟` : "") + eta + timingText(r, p);
+    (p.maps_per_min ? ` · ${p.maps_per_min} 张/分钟` : "") + eta + timingText(r, p) + keyScanText(p.key_scan);
   renderErrBox(j);
   $("#run-stop").disabled = r.status !== "running";
   $("#run-resume").disabled = !(r.status === "stopped" || r.status === "interrupted" || r.status === "failed");
   if (j.rows.length || reset) renderRows();
   if (r.status === "running") POLL = setTimeout(() => pollRun(), 2000);
+}
+// key city states of a run (key_scan.json of the engine): seeds checked / dropped before generation
+function keyScanText(k) {
+  if (!k) return "";
+  let t = `<div>关键城邦：为凑齐关键城邦检查了 ${k.checked} 个种子，跳过 ${k.skipped} 个（缺关键城邦的种子不生成）`;
+  if (k.given_skipped) t += `，其中自己填的种子跳过 ${k.given_skipped} 个（结果表里写明缺哪个）`;
+  t += "</div>";
+  if (k.capped) t += `<div class="warn">⚠ 连续 ${k.cap} 个随机种子都缺关键城邦，已停止寻找：只凑到 ${k.found} 个种子` +
+    (k.planned ? `（要 ${k.planned} 个）` : "") + "。请减少关键城邦或增加城邦数。</div>";
+  return t;
 }
 // ---- errors of a run: a box under the progress line with the most common reason (all reasons and the full texts
 // expandable and copyable), the failure of the whole run (roll.py died: exit code + roll.log tail) and 复制诊断信息
@@ -850,7 +891,7 @@ function renderRows() {
       ${rc.map(c => { const e = ruleOf(r, c.id); if (!e) return "<td></td>";
         const soft = c.rule.mode === "soft", v = e[2] == null ? (c.rule.agg && c.rule.agg.fn === "nearest" ? "无" : "-") : e[2];
         return `<td class="num ${soft ? "" : e[1] ? "ok" : "bad"}" title="${esc((RSTATS.texts || {})[c.id] || "")}">${esc(v)}${soft && e[3] ? `<span class="muted">+${e[3]}</span>` : ""}</td>`; }).join("")}
-      <td class="reason">${esc(reason || "")}</td><td class="num">${dash(r.seconds)}s</td></tr>`;
+      <td class="reason">${esc(reason || "")}</td><td class="num">${r.seconds == null ? "-" : dash(r.seconds) + "s"}</td></tr>`;
   }).join("");
   $("#rows").innerHTML = `<tr>${th}</tr>` + (body || `<tr><td colspan="${cols.length + rc.length}" class="muted">还没有结果</td></tr>`);
 }

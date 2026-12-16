@@ -19,6 +19,11 @@ Seeds: both are 32-bit (signed or unsigned accepted, shown signed like Advanced 
 "5,7,9", "100..199", "random:50"; both lists given -> every combination; only game seeds -> map = game+1
 (what the game's own random setup does); only map seeds -> game = map-1; neither -> --count random games;
 --pairs "M:G,M:G" or --pairs @file (one "map game" pair per line) -> exactly these pairs.
+--require-keys (the app passes it when key city states are picked): every game contains all --key city states.
+Random seeds (random:N, --count) are drawn until N such seeds are found, checked before anything is generated with
+setup/keycs.py (a few microseconds per seed; same rng -> same seeds, so a resumed run finds the same ones; the scan
+stops after keycs.scan_cap seeds in a row without a hit); given seeds lacking a key become "skipped" rows naming the
+missing city states. Counts in <out>/key_scan.json and the last log line.
 User documentation: docs/usage.md and docs/filters.md of the repository.
 
 Data: the gameplay / configuration DBs, game / Mods / Workshop dirs come from env.py (flags --gameplay-db,
@@ -33,6 +38,7 @@ import csv
 import inspect
 import json
 import os
+import queue
 import random
 import sqlite3
 import subprocess
@@ -56,22 +62,65 @@ def s32(v):
     return v - (1 << 32) if v >= 1 << 31 else v
 
 
-def parse_seeds(spec, rng):
+def iter_seeds(spec, rng, gate=None, stats=None, derive_game=lambda v: v):
+    """Seed list spec -> (seed, checked) items, lazily. "random:N" parts draw from rng; with gate (a
+    setup/keycs.KeyFilter) they keep drawing until N seeds whose game seed (derive_game(seed)) contains every key
+    city state were found (checked = True; keycs.scan: deterministic, capped). Seeds given explicitly are yielded
+    unchecked (checked = False: the caller records the ones lacking a key as skipped)."""
     if spec is None:
-        return None
-    out = []
+        return
     for part in str(spec).split(","):
         part = part.strip()
         if not part:
             continue
         if part.startswith("random:"):
-            out += [s32(rng.getrandbits(32)) for _ in range(int(part[7:]))]
+            n = int(part[7:])
+            draw = lambda: s32(rng.getrandbits(32))  # noqa: E731
+            if gate is None:
+                for _ in range(n):
+                    yield draw(), False
+            else:
+                if SETUP not in sys.path:
+                    sys.path.insert(0, SETUP)
+                import keycs
+                for v in keycs.scan(draw, gate, n, stats if stats is not None else {}, derive_game):
+                    yield v, True
         elif ".." in part:
             a, b = part.split("..", 1)
-            out += [s32(v) for v in range(int(a, 0), int(b, 0) + 1)]
+            for v in range(int(a, 0), int(b, 0) + 1):
+                yield s32(v), False
         else:
-            out.append(s32(int(part, 0)))
-    return out
+            yield s32(int(part, 0)), False
+
+
+def parse_seeds(spec, rng):
+    if spec is None:
+        return None
+    return [v for v, _ in iter_seeds(spec, rng)]
+
+
+def planned_count(a):
+    """Number of games the seed options ask for (random:N counted as N)."""
+    def n(spec):
+        if spec is None:
+            return None
+        t = 0
+        for part in str(spec).split(","):
+            part = part.strip()
+            if part.startswith("random:"):
+                t += int(part[7:])
+            elif ".." in part:
+                x, y = part.split("..", 1)
+                t += max(0, int(y, 0) - int(x, 0) + 1)
+            elif part:
+                t += 1
+        return t
+    if getattr(a, "pairs", None):
+        return None
+    nm, ng = n(a.map_seeds), n(a.game_seeds)
+    if nm is not None and ng is not None:
+        return nm * ng
+    return ng if ng is not None else nm if nm is not None else a.count
 
 
 def script_spec(s):
@@ -288,18 +337,105 @@ def parse_pairs(spec):
     return out
 
 
-def make_pairs(a, rng):
+def iter_pairs(a, rng, gate=None, stats=None):
+    """(map seed, game seed, checked) of the seed options, lazily (see iter_seeds; checked = the game seed was
+    drawn at random and already contains every key city state of gate). The rng is used in the same order as
+    always (map seed list first), so without gate the pairs are those of earlier versions."""
     if getattr(a, "pairs", None):
-        return parse_pairs(a.pairs)
-    ms, gs = parse_seeds(a.map_seeds, rng), parse_seeds(a.game_seeds, rng)
-    if ms is not None and gs is not None:
-        return [(m, g) for m in ms for g in gs]
-    if gs is not None:
-        return [(s32(g + 1), g) for g in gs]
-    if ms is not None:
-        return [(m, s32(m - 1)) for m in ms]
-    gs = [s32(rng.getrandbits(32)) for _ in range(a.count)]
-    return [(s32(g + 1), g) for g in gs]
+        for m, g in parse_pairs(a.pairs):
+            yield m, g, False
+        return
+    if a.map_seeds is not None and a.game_seeds is not None:
+        ms = parse_seeds(a.map_seeds, rng)
+        gs = iter_seeds(a.game_seeds, rng, gate, stats)
+        if len(ms) != 1:            # every combination: the game seed list is needed once per map seed
+            gs = list(gs)
+        for m in ms:
+            for g, chk in gs:
+                yield m, g, chk
+        return
+    if a.game_seeds is not None:
+        for g, chk in iter_seeds(a.game_seeds, rng, gate, stats):
+            yield s32(g + 1), g, chk
+        return
+    if a.map_seeds is not None:
+        for m, chk in iter_seeds(a.map_seeds, rng, gate, stats, derive_game=lambda v: s32(v - 1)):
+            yield m, s32(m - 1), chk
+        return
+    for g, chk in iter_seeds("random:%d" % a.count, rng, gate, stats):
+        yield s32(g + 1), g, chk
+
+
+def make_pairs(a, rng):
+    return [(m, g) for m, g, _ in iter_pairs(a, rng)]
+
+
+def iter_jobs(a, rng, G, done, gate=None, scan=None, counts=None, retry_errors=False):
+    """Job dicts to generate and finished rows (dicts with "status": skipped / error) in seed order, lazily.
+    G: script, size, human, map_options, nmaj, ncs, excl, data, lv, ocean, resolve, db, job (fields copied into
+    every job). gate / scan: keycs.KeyFilter / keycs.ScanLog when every game must contain the key city states.
+    counts (list of 3, updated): pairs seen, already done."""
+    counts = counts if counts is not None else [0, 0, 0]
+    zh = _zh_names() if gate is not None else None
+    keys = gate.keys if gate is not None else []
+    script, size, human, map_options = G["script"], G["size"], G["human"], G["map_options"]
+    seen = set()
+    for m, g, checked in iter_pairs(a, rng, gate, scan.stats if scan else None):
+        key = game_key(script, size, human, m, g, map_options)
+        if key in seen:
+            continue
+        seen.add(key)
+        counts[0] += 1
+        miss = None
+        if gate is not None:
+            if scan:
+                scan.note_pair(checked)
+            if not checked:          # a seed the user gave: checked here, skipped below if a key is missing
+                miss = gate.missing(g)
+                if scan:
+                    scan.note_given(miss)
+        old = done.get(key)
+        # rows skipped by the old rule (any ocean-start leader, reason "ocean-start leader ...") are redone:
+        # AI ocean-start leaders are generated now
+        redo_old_skip = old is not None and old.get("status") == "skipped" and \
+            "ocean-start leader" in str(old.get("skip_reason", ""))
+        if old is not None and not (retry_errors and old.get("status") == "error") and not redo_old_skip:
+            counts[1] += 1
+            continue
+        base = {"key": key, "script": script, "size": size, "human": human, "map_seed": s32(m),
+                "game_seed": s32(g), "name": map_name(script, size, m, g)}
+        if map_options:
+            base["map_options"] = dict(map_options)
+        if miss:
+            yield dict(base, status="skipped", db=G["db"], skip_reason="缺少关键城邦：" + "、".join(zh(k) for k in miss),
+                       missing_key_city_states=miss)
+            continue
+        majors = [{"leader": None} for _ in range(G["nmaj"])]
+        majors[0] = {"leader": human, "human": True}
+        r = G["resolve"](g, majors, G["ncs"], G["data"], G["lv"], excluded=G["excl"])
+        pl = {"majors": r["majors"], "minors": r["minors"], "ids": r["ids"], "barbarians": r["barbarians"]}
+        lost = [k for k in keys if k not in {x["civ"] for x in r["minors"]}]
+        if lost:        # the fast check and the full resolution disagree: never expected
+            yield dict(base, status="error", db=G["db"],
+                       error="内部错误：关键城邦的快速检查与完整解析结果不一致（%s），请把诊断信息发给作者" % ",".join(lost))
+            continue
+        # ocean-start leaders (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are generated like everyone else, as an AI
+        # and as the human (StartPositioner ocean natives ported; the row gets "ocean_start_human" so the app can
+        # say that a start on water makes most start-based conditions meaningless)
+        if r["majors"] and r["majors"][0]["leader"] in G["ocean"]:
+            base["ocean_start_human"] = True
+        yield dict(base, players=pl, **G["job"])
+
+
+def _zh_names():
+    """type -> Chinese name (scout's name table when it was built on this machine; else a readable type name)."""
+    try:
+        if SCOUT not in sys.path:
+            sys.path.insert(0, SCOUT)
+        import l10n
+        return l10n.Names(l10n.CACHE).zh
+    except Exception:  # noqa: BLE001
+        return lambda t: t
 
 
 def _procerr():
@@ -473,6 +609,9 @@ def main():
     ap.add_argument("--player", type=int, default=None, help="player analysed (default: filter 'player' or 0)")
     ap.add_argument("--key", default=None,
                     help="key city-states, comma list; \"\" = none (default: filter / scout default)")
+    ap.add_argument("--require-keys", action="store_true",
+                    help="every game must contain all --key city-states: random seeds lacking one are drawn again "
+                         "before any map is generated (setup/keycs.py), given seeds lacking one are recorded as skipped")
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--keep-all", action="store_true", help="also keep map dirs of games that fail the filter")
     ap.add_argument("--retry-errors", action="store_true")
@@ -546,40 +685,34 @@ def main():
         mod_list = os.path.abspath(a.mod_list) if a.mod_list and os.path.exists(a.mod_list) else a.mod_list
         environ = env.current().child_environ()
         rng = random.Random(a.rng_seed)
-        pairs = make_pairs(a, rng)
-        jobs, skipped = [], []
-        seen = set()
-        for m, g in pairs:
-            key = game_key(script, size, human, m, g, map_options)
-            if key in seen:
-                continue
-            seen.add(key)
-            old = done.get(key)
-            # rows skipped by the old rule (any ocean-start leader, reason "ocean-start leader ...") are redone:
-            # AI ocean-start leaders are generated now
-            redo_old_skip = old is not None and old.get("status") == "skipped" and \
-                "ocean-start leader" in str(old.get("skip_reason", ""))
-            if old is not None and not (a.retry_errors and old.get("status") == "error") and not redo_old_skip:
-                continue
-            majors = [{"leader": None} for _ in range(nmaj)]
-            majors[0] = {"leader": human, "human": True}
-            r = RP.resolve(g, majors, ncs, data, lv, excluded=excl)
-            pl = {"majors": r["majors"], "minors": r["minors"], "ids": r["ids"], "barbarians": r["barbarians"]}
-            base = {"key": key, "script": script, "size": size, "human": human, "map_seed": s32(m),
-                    "game_seed": s32(g), "name": map_name(script, size, m, g)}
-            # ocean-start leaders (Leaders_XP2.OceanStart, i.e. LEADER_KUPE) are generated like everyone else, as an
-            # AI and as the human (StartPositioner ocean natives ported; the row gets "ocean_start_human" so the
-            # app can say that a start on water makes most start-based conditions meaningless)
-            if r["majors"] and r["majors"][0]["leader"] in ocean:
-                base["ocean_start_human"] = True
-            jobs.append(dict(base, players=pl, spec=spec, keys=keys, player=player, out=os.path.abspath(a.out),
-                             keep_all=a.keep_all, post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"],
-                             map_options=map_options,
-                             _environ=environ))
+        gate, scan = None, None
+        if a.require_keys and keys:
+            # every game must contain all key city states (setup/keycs.py): random seeds lacking one are not
+            # generated (drawn again), given seeds lacking one are recorded as skipped
+            import keycs
+            gate = keycs.KeyFilter(keys, data.city_states, nmaj, human is not None, ncs, excluded=excl)
+            bad = gate.problems(_zh_names())
+            if bad:
+                raise SystemExit("关键城邦无法凑齐：" + "；".join(bad))
+            scan = keycs.ScanLog(os.path.join(a.out, "key_scan.json"), gate, planned_count(a))
+            est = gate.estimate()
+            print("key city states required: %s; %d of %d city states per game, hit rate %.3g, cap %d seeds in a "
+                  "row without a hit" % (",".join(keys), est["take"], est["pool"], est["p"], gate.cap), flush=True)
+        n_req = [0, 0, 0]          # pairs seen, already done, submitted
+        G = dict(script=script, size=size, human=human, map_options=map_options, nmaj=nmaj, ncs=ncs, excl=excl,
+                 data=data, lv=lv, ocean=ocean, resolve=RP.resolve, db=db_env["db"],
+                 job=dict(spec=spec, keys=keys, player=player, out=os.path.abspath(a.out), keep_all=a.keep_all,
+                          post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"], map_options=map_options,
+                          _environ=environ))
+
+        def jobs_iter():
+            return iter_jobs(a, rng, G, done, gate, scan, n_req, a.retry_errors)
+
         lock = threading.Lock()
         fout = open(res_path, "a", encoding="utf-8")
 
         last_t = [time.time()]
+        planned = planned_count(a)
 
         def record(row):
             with lock:
@@ -604,21 +737,52 @@ def main():
                 else:
                     extra = f"score {row.get('score')} {';'.join(row.get('fails') or [])}"
                 el = time.time() - t_start
-                print(f"[{k}/{len(jobs) + len(skipped)}] {msg} map {row['map_seed']} game {row['game_seed']} "
+                print(f"[{k}/{n_req[2]}] {msg} map {row['map_seed']} game {row['game_seed']} "
                       f"{extra}  ({row.get('total_s', 0)} s; {60 * (n_new['pass'] + n_new['fail']) / el:.1f} maps/min)",
                       flush=True)
 
-        print(f"{len(pairs)} games requested, {len(pairs) - len(jobs) - len(skipped)} already in {res_path}, "
-              f"{len(skipped)} skipped, {len(jobs)} to generate on {a.workers} workers; "
+        print(f"{planned if planned is not None else 'listed'} games requested, to generate on {a.workers} workers "
+              f"(games already in {res_path} are not generated again); "
               f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}"
               + (f", map options {mapopts.format_map_options(map_options)}" if map_options else ""), flush=True)
-        for r in skipped:
-            record(r)
+        # jobs are submitted while the seeds are being found (the key city-state scan never holds back the
+        # workers); finished rows are recorded by this thread as they arrive
+        q = queue.Queue()
+        failed = []
+
+        def produce(ex):
+            try:
+                for j in jobs_iter():
+                    n_req[2] += 1
+                    if "status" in j:
+                        q.put(("row", j))
+                    else:
+                        ex.submit(run_job, j, a.timeout).add_done_callback(lambda f: q.put(("fut", f)))
+                    if scan:
+                        scan.write()
+            except BaseException as e:  # noqa: BLE001  (re-raised by the main thread once the workers are done)
+                failed.append(e)
+            finally:
+                q.put(("end", None))
+
         with ThreadPoolExecutor(a.workers) as ex:
-            futs = [ex.submit(run_job, j, a.timeout) for j in jobs]
-            for f in as_completed(futs):
-                record(f.result())
+            th = threading.Thread(target=produce, args=(ex,), daemon=True, name="seeds")
+            th.start()
+            ended, got = False, 0
+            while not ended or got < n_req[2]:
+                kind, x = q.get()
+                if kind == "end":
+                    ended = True
+                    continue
+                got += 1
+                record(x.result() if kind == "fut" else x)
         fout.close()
+        print(f"{n_req[0]} games requested, {n_req[1]} already in {res_path}, {n_req[2]} new rows this run", flush=True)
+        if scan:
+            scan.write(final=True)
+            print(scan.summary(), flush=True)
+        if failed:
+            raise failed[0]
 
     rows = list(load_results(res_path).values())
     tr = table_rows(rows)

@@ -38,7 +38,7 @@ import paths  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import validate  # noqa: E402
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -47,6 +47,16 @@ LINKS = {"author": "bingyang1132",
          "workshop": "https://steamcommunity.com/sharedfiles/filedetails/?id=3854550421",
          "license": "MIT"}
 MAX_BODY = 4 * 1024 * 1024
+
+
+def _fmt_secs(x):
+    if x < 1:
+        return "不到 1 秒"
+    if x < 90:
+        return "%d 秒" % round(x)
+    if x < 5400:
+        return "%d 分钟" % round(x / 60)
+    return "%.1f 小时" % (x / 3600)
 
 
 class App:
@@ -281,7 +291,30 @@ class App:
                                       spec["key_city_states"])
         import filters
         return {"ok": True, "rules": spec["rules"], "texts": filterspec.rule_texts(spec, self.list_names()),
-                "hints": filterspec.hints(spec, ctx), "early": filters.early_rules(spec)}
+                "hints": filterspec.hints(spec, ctx), "early": filters.early_rules(spec),
+                "key_cs": self.key_cs_info(spec["key_city_states"], ctx["majors"], req.get("human") or None,
+                                           ctx["city_states"])}
+
+    def key_filter(self, keys, majors, human, city_states):
+        """keycs.KeyFilter of a request: this DB's city states (membership and counts only; the engines draw in
+        the DB's own order)."""
+        kc = engine_mod.keycs_module()
+        return kc.KeyFilter(keys, [c["civ"] for c in self.meta()["city_states"]], majors, bool(human), city_states)
+
+    def key_cs_info(self, keys, majors, human, city_states):
+        """Hit rate / scan estimate of the key city states for the request page (None without keys):
+        {"k", "take", "pool", "p", "attempts", "seconds", "problems": [refusals], "warn": text or None}."""
+        if not keys:
+            return None
+        kc = engine_mod.keycs_module()
+        kf = self.key_filter(keys, majors, human, city_states)
+        out = kf.estimate()
+        out["problems"] = kf.problems(self.list_names()["city_states"].get)
+        out["warn"] = None
+        if not out["problems"] and out["seconds"] is not None and out["seconds"] > kc.WARN_SECONDS:
+            out["warn"] = "关键城邦较多：每张图平均要检查约 %s 个种子（约 %s），批次会明显变慢" % (
+                kc.fmt_count(out["attempts"]), _fmt_secs(out["seconds"]))
+        return out
 
     def run_dir(self, run_id):
         if not engine_mod.RUN_ID_RX.match(run_id or ""):
@@ -471,6 +504,12 @@ class App:
         list_names = self.list_names()
         filt = self.build_filter(req.get("filter"))
         filt["player"] = 0
+        # key city states: every map of the run contains all of them (seeds lacking one are not generated)
+        keys = filt.get("key_city_states") or []
+        if keys:
+            bad = self.key_filter(keys, majors, human, css).problems(list_names["city_states"].get)
+            if bad:
+                raise ValueError("；".join(bad))
         # mod adaptations
         mm = self.cfg.get("mods") or {}
         mods_info = env["info"].get("map_mods") or []
@@ -495,6 +534,8 @@ class App:
               "options_unverified": bool(map_options),
               "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
               "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, None, list_names),
+              "require_keys": bool(keys),
+              "key_names": {k: list_names["city_states"].get(k, k) for k in keys},
               "post_mods": post, "mod_list": mod_list,
               "ocean_start_leaders": [l["leader"] for l in meta["leaders"] if l["ocean_start"]],
               "paths": {"python": self.p("python_exe"), "engine_dir": self.p("engine_dir"),
@@ -597,6 +638,7 @@ class App:
         if pm != "auto":
             spec["post_mods"] = pm     # mod_list stays: postpass.py still needs to know whether HID is enabled
         spec["favorite"] = it["id"]
+        spec["require_keys"] = False     # the favourite's own pair, as it was (kept maps of older versions too)
         return self.get_engine().local.start_run(spec)
 
 

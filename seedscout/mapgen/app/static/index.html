@@ -83,8 +83,8 @@
   </div>
   <div class="card">
     <h3>筛选条件 <span class="muted">（条件同时满足 = 通过；“必须”不满足就淘汰，“加分”只影响排序）</span></h3>
-    <div class="cspick"><b>关键城邦</b>（可选，默认不选；条件里“只算关键城邦”指这份名单）：<input id="cs-q" placeholder="搜索城邦" autocomplete="off">
-      <div id="cs-list" class="chips"></div><div id="cs-sel" class="chips sel"></div></div>
+    <div class="cspick"><b>关键城邦（刷出的每张图都一定有）</b>：选上的城邦每张图都会出现，缺任何一个的种子在生成前就丢掉，拿到种子按默认设置开局即可（可选，默认不选；条件里“只算关键城邦”也指这份名单）。<input id="cs-q" placeholder="搜索城邦" autocomplete="off">
+      <div id="cs-list" class="chips"></div><div id="cs-sel" class="chips sel"></div><div id="cs-est" class="muted"></div></div>
     <div class="rtool"><button id="rule-add" class="primary">+ 添加条件</button>
       <select id="rule-tpl"><option value="">添加常用条件…</option></select>
       <button id="rule-copy" title="把当前条件复制成一行条件码（SR1:…），发给别人">复制条件</button>
