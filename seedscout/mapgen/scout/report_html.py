@@ -4,6 +4,7 @@ import html
 import json
 import os
 
+import hexgeo
 import render_png
 import textout
 
@@ -182,7 +183,7 @@ def write_report(ctx, a, outdir, filter_result=None, experimental=False, map_opt
     m, s, w, c = a["map"], a["start"], a["water"], a["continents"]
     nf = c["nearest_foreign"]
     P = []
-    P.append("""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>刷图报告 %s %s</title>
+    P.append("""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="scout-renderer" content="%d"><title>刷图报告 %s %s</title>
 <style>
 html{background:#ece9e2}
 body{font-family:"Microsoft YaHei",sans-serif;margin:18px auto;padding:18px 32px 28px;color:#222;font-size:15px;line-height:1.5;max-width:1320px;background:#fff;border-radius:8px;box-shadow:0 1px 6px rgba(0,0,0,.12)}
@@ -195,7 +196,7 @@ th{background:#f0ece4} td.num{text-align:right} tr.key td{background:#fff3c4;fon
 .grid{display:flex;flex-wrap:wrap;gap:24px} .muted{color:#777;font-size:13px} img{max-width:100%%;border:1px solid #bbb}
 pre{font-family:"Microsoft YaHei UI",monospace;font-size:14.5px;line-height:1.15;background:#fafaf5;padding:8px}
 .exp{background:#fff3c4;border:2px solid #d9a400;color:#5a4300;font-weight:bold;padding:8px 12px;border-radius:4px;margin:0 0 10px}
-</style></head><body>""" % (_e(m["map_seed"]), _e(m["game_seed"])))
+</style></head><body>""" % (hexgeo.RENDERER, _e(m["map_seed"]), _e(m["game_seed"])))
     if experimental:
         P.append('<div class="exp">%s</div>' % _e(EXPERIMENTAL_NOTE))
     if map_options_text:

@@ -38,7 +38,7 @@ import paths  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import validate  # noqa: E402
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -361,7 +361,7 @@ class App:
                 want = {}
             runs = [r for r in runs if r.get("script") == req.get("script") and r.get("size") == req.get("size")
                     and (r.get("map_options") or {}) == want]
-        results, used, no_probe, bad = [], [], 0, 0
+        results, used, no_probe, bad, old_river = [], [], 0, 0, 0
         for r in runs:
             try:
                 _meta, rows = self.raw_rows(r["id"])
@@ -378,7 +378,11 @@ class App:
                 if len(results) >= max_maps:
                     break
                 try:
-                    ev = filters.evaluate_world(filters.decode_probe(pr), spec, keys, names=lambda t: t)
+                    world = filters.decode_probe(pr)
+                    if not filters.river_data_ok(world, spec):
+                        old_river += 1
+                        continue
+                    ev = filters.evaluate_world(world, spec, keys, names=lambda t: t)
                 except Exception:  # noqa: BLE001  (a damaged row must not stop the trial)
                     bad += 1
                     continue
@@ -393,7 +397,7 @@ class App:
         top = sorted((x for x in results if x["pass"]), key=lambda x: -(x["score"] or 0))[:50]
         for x in top:
             x.pop("rules", None)
-        return {"maps": len(results), "runs": used, "no_probe": no_probe, "damaged": bad, "stats": st,
+        return {"maps": len(results), "runs": used, "no_probe": no_probe, "damaged": bad, "old_river": old_river, "stats": st,
                 "texts": filterspec.rule_texts(spec, self.list_names()), "rules": spec["rules"], "top": top,
                 "limited": len(results) >= max_maps}
 

@@ -795,7 +795,7 @@ def decode_probe(s):
         w = json.loads(raw.decode("utf-8"))
     except (ValueError, zlib.error, UnicodeDecodeError):
         raise RuleError("地图摘要已损坏")
-    ok = (isinstance(w, dict) and w.get("v") == 1 and isinstance(w.get("plots"), list)
+    ok = (isinstance(w, dict) and w.get("v") in (1, A.WORLD_VERSION) and isinstance(w.get("plots"), list)
           and isinstance(w.get("res"), dict) and isinstance(w.get("ents"), dict) and isinstance(w.get("radius"), int)
           and all(isinstance(p, list) and len(p) == 11 and isinstance(p[0], int) and isinstance(p[4], int)
                   for p in w["plots"])
@@ -804,6 +804,13 @@ def decode_probe(s):
     if not ok:
         raise RuleError("地图摘要格式错误")
     return w
+
+
+def river_data_ok(world, spec):
+    """False when the rules look at rivers or fresh water and the stored table has them on the wrong plots (version 1)."""
+    if world.get("v", 1) >= 2:
+        return True
+    return not any(r["sel"]["kind"] in ("river", "fresh") for r, _g in leaves(spec["rules"]) if r.get("on", True))
 
 
 # ====================================================================================== statistics

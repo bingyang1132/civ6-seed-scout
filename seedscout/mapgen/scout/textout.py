@@ -1,5 +1,5 @@
 """Compact Chinese text rendering of an analysis (analyze.analyze output)."""
-from hexgeo import Grid
+from hexgeo import DIR_ZH, Grid
 
 TERR_CH = {"TERRAIN_GRASS": "草", "TERRAIN_PLAINS": "平", "TERRAIN_DESERT": "漠", "TERRAIN_TUNDRA": "苔",
            "TERRAIN_SNOW": "雪", "TERRAIN_COAST": "海", "TERRAIN_OCEAN": "洋"}
@@ -60,7 +60,7 @@ def player_lines(rows, cs=True):
 def ring_grid_lines(a, radius=9):
     """Hex picture of the preview: 2 characters per plot, odd rows indented (north up)."""
     prev = {(p["dq"], p["dr"]): p for p in a["preview"]}
-    L = ["图例: 每格2字=地形+地貌/资源; 大写字母见下; ◎ 玩家出生 M 文明 C 城邦 * 村庄 W 奇观 ^ 山 n 丘 ~ 河边"]
+    L = ["图例: 每格一字 = 资源；没有资源时是地貌或地形。◎ 玩家出生  Ｍ 文明  Ｃ 城邦  ＊ 村庄  Ｗ 奇观  ▲ 山（河流见上面的预览图）"]
     for dr in range(radius, -radius - 1, -1):
         # rows: axial r = dr; x offset in half-cells: dq + dr/2
         cells = {}
@@ -106,8 +106,12 @@ def _cell2(p):
     return ch
 
 
+def _sides(dirs):
+    return "、".join(DIR_ZH[d] for d in dirs or [])
+
+
 def plot_table_lines(a, max_dist=9):
-    L = ["环 dq,dr  (x,y)    地形          地貌            资源                河流边   悬崖边  大陆        其他"]
+    L = ["环 dq,dr  (x,y)    地形          地貌            资源                河流在哪几边            悬崖在哪几边    大陆        其他"]
     for p in a["preview"]:
         if p["dist"] > max_dist:
             continue
@@ -130,7 +134,7 @@ def plot_table_lines(a, max_dist=9):
                                                           ("金", y.get("gold", 0))) if v))
         L.append("%d %3d,%-3d (%d,%d)  %s  %s  %s  %s  %s  %s  %s" % (
             p["dist"], p["dq"], p["dr"], p["x"], p["y"], _pad(p["terrain_zh"], 12), _pad(p.get("feature_zh", ""), 14),
-            _pad(res, 18), _pad(",".join(p.get("river", [])), 8), _pad(",".join(p.get("cliff", [])), 6),
+            _pad(res, 18), _pad(_sides(p.get("river")), 22), _pad(_sides(p.get("cliff")), 14),
             _pad(p.get("continent_zh", ""), 10), " ".join(o for o in other if o)))
     return L
 

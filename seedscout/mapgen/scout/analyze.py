@@ -94,8 +94,16 @@ class Context:
 
     # ---------------------------------------------------------------- per plot helpers
     def river_edges(self, i):
+        """Directions of plot i's edges with a river. An edge with water on either side does not count (the plot was
+        turned into water after the river was made: the flag stays, the game's crossing mask drops it), so the number
+        equals the game's Plot:GetRiverCrossingCount."""
         out = []
+        if self.water[i]:
+            return out
         for d in range(6):
+            j = self.g.adj[i][d]
+            if j != -1 and self.water[j]:
+                continue
             o, a = self.g.edge_owner(i, d)
             if o != -1 and getattr(self.md, "river_" + a)[o]:
                 out.append(d)
@@ -351,6 +359,9 @@ def analyze(ctx, player=None, key_city_states=(), radius=PREVIEW_RADIUS):
 
 
 # ---------------------------------------------------------------- rule-evaluation table ("world")
+# 2: river / fresh-water flags on the right plots. Tables of version 1 (up to 0.4.4) have them on the wrong plots, so
+# rules about rivers or fresh water cannot be re-evaluated on them (filters.river_data_ok).
+WORLD_VERSION = 2
 WORLD_RADIUS = 15        # plot-based rules (filters.py) look at most this far; also the stored probe's radius
 # plot flag bits (world["plots"][k][4]); entity flag bits use the reach subset (WALK .. FOREIGN)
 F_LAKE, F_SEA, F_OCEAN, F_RIVER, F_FRESH, F_HILLS, F_MOUNTAIN, F_IMPASS = 1, 2, 4, 8, 16, 32, 64, 128
@@ -435,7 +446,7 @@ def world_section(ctx, center, a, radius=WORLD_RADIUS):
         return out
 
     w, c = a["water"], a["continents"]
-    return {"v": 1, "radius": radius, "plots": plots, "res": res,
+    return {"v": WORLD_VERSION, "radius": radius, "plots": plots, "res": res,
             "ents": {"cs": ent(a["city_states"], "cs"), "major": ent(a["majors"], "major"),
                      "wonder": ent(a["natural_wonders"], "wonder"), "goody": ent(a["goody_huts"], "goody")},
             "nearest": {"sea": w["nearest_sea"], "ocean": w["nearest_ocean"], "lake": w["nearest_lake"],

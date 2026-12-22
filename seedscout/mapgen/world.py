@@ -38,7 +38,7 @@ class World:
         self.improvement = np.full(n, -1, np.int32)
         self.area = np.full(n, NO_AREA, np.int32)
         self.continent = np.full(n, NO_CONTINENT, np.int32)
-        # edge flags, stored on the plot that "owns" the edge (W, NW, NE edges of this plot),
+        # edge flags "this plot is W / NW / NE of the river (cliff)", i.e. the river is on its E / SE / SW edge,
         # matching TerrainBuilder.SetWOfRiver/SetNWOfRiver/SetNEOfRiver and the cliff setters
         self.river_w = np.zeros(n, bool)
         self.river_nw = np.zeros(n, bool)

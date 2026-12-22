@@ -54,6 +54,26 @@ RUN_ID_RX = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 TAG_RX = re.compile(r"^m-?\d+_g-?\d+$")
 
 
+def _renderer_version(engine_dir):
+    """RENDERER of scout/hexgeo.py as a string ("" when unreadable)."""
+    try:
+        with open(os.path.join(engine_dir, "scout", "hexgeo.py"), encoding="utf-8") as f:
+            m = re.search(r"^RENDERER = (\d+)", f.read(), re.M)
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+def _report_version(html):
+    """Renderer version written into a cached report ("" for reports made before versions were recorded)."""
+    try:
+        with open(html, encoding="utf-8", errors="replace") as f:
+            m = re.search(r'name="scout-renderer" content="(\d+)"', f.read(1000))
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
 def tag_of(m, g):
     return "m%d_g%d" % (m, g)
 
@@ -447,12 +467,13 @@ class LocalEngine:
         out = os.path.join(d, "reports", tag)
         html = os.path.join(out, "scout_report.html")
         if os.path.isfile(html):
-            # a cached report is reused unless the report renderer is newer (app updated: new layout)
+            # a cached report is reused unless another renderer version wrote it (app updated) or the renderer file is
+            # newer (development tree)
             try:
                 rend = os.path.getmtime(os.path.join(engine_dir, "scout", "report_html.py"))
             except OSError:
                 rend = 0
-            if os.path.getmtime(html) >= rend:
+            if os.path.getmtime(html) >= rend and _report_version(html) == _renderer_version(engine_dir):
                 return html
         os.makedirs(out, exist_ok=True)
         cmd = [python, os.path.join(paths.APP_DIR, "scout_job.py"), "report", "--engine-dir", engine_dir,

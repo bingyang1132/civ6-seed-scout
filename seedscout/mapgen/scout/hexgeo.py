@@ -6,17 +6,25 @@
   * axial coordinates (q, r) = (x - floor(y/2), y); hex distance = (|dq| + |dr| + |dq + dr|) / 2.
   * wrap in X (MAP_WRAP_ON): a shift of W columns is a shift of W in q (r unchanged), so the wrapped
     distance is min over k in {-1, 0, 1} of dist(dq + k*W, dr). No wrap in Y.
-  * river / cliff edges are stored on the plot that owns its W, NW and NE edges; the E, SE and SW edges of a
-    plot are the W, NW and NE edges of its E, SE and SW neighbours.
+  * river / cliff flags name the plot's position relative to the river: Plot:IsWOfRiver = this plot is WEST of the
+    river, so the river is on its EAST edge (setters.py, crossing-mask):
+        w -> E edge, nw -> SE edge, ne -> SW edge.
+    The W, NW and NE edges of a plot are the E, SE and SW edges of its W, NW and NE neighbours. Checked against
+    Plot:GetRiverCrossingCount of the in-game captures (tests/test_scout.py). Until 0.4.4 this table was inverted
+    (w -> W edge ...): rivers and cliffs were attributed to the wrong plots and drawn in pieces.
 """
+
+# version of the analysis + report output; cached reports of another version are rendered again (app/engine.py)
+RENDERER = 2      # 2: rivers and cliffs on the right edges, rivers drawn as rivers
 
 DX = (0, 1, 1, 0, -1, -1)
 DY = (1, 0, -1, -1, 0, 1)
 DIR_NAMES = ("NE", "E", "SE", "SW", "W", "NW")
+DIR_ZH = {"NE": "东北", "E": "东", "SE": "东南", "SW": "西南", "W": "西", "NW": "西北"}
 NE, E, SE, SW, W_, NW = range(6)
 OPPOSITE = (3, 4, 5, 0, 1, 2)
 # edge of plot i in direction d -> (which neighbour owns it: None = i itself, else direction), attribute suffix
-EDGE_OWNER = {W_: (None, "w"), NW: (None, "nw"), NE: (None, "ne"), E: (E, "w"), SE: (SE, "nw"), SW: (SW, "ne")}
+EDGE_OWNER = {E: (None, "w"), SE: (None, "nw"), SW: (None, "ne"), W_: (W_, "w"), NW: (NW, "nw"), NE: (NE, "ne")}
 
 
 class Grid:

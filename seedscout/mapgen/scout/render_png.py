@@ -10,8 +10,6 @@ import os
 
 from PIL import Image, ImageDraw, ImageFont
 
-from hexgeo import DIR_NAMES
-
 SQ3 = math.sqrt(3.0)
 FONT_PATHS = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\simsun.ttc"]
 FONT_BOLD = [r"C:\Windows\Fonts\msyhbd.ttc"] + FONT_PATHS
@@ -34,7 +32,8 @@ FEAT_SHORT = {"FEATURE_FOREST": "森林", "FEATURE_JUNGLE": "雨林", "FEATURE_M
               "FEATURE_BURNING_FOREST": "燃烧", "FEATURE_BURNT_FOREST": "烧毁", "FEATURE_BURNING_JUNGLE": "燃烧",
               "FEATURE_BURNT_JUNGLE": "烧毁"}
 RES_COL = {"luxury": (128, 0, 160), "strategic": (190, 20, 20), "bonus": (110, 60, 10), "artifact": (60, 60, 60)}
-RIVER_COL = (20, 90, 255)
+RIVER_COL = (70, 170, 255)          # water
+RIVER_BANK = (8, 40, 120)           # outline
 CLIFF_COL = (120, 40, 0)
 RING_STYLE = {3: ((255, 0, 200), 3), 5: ((255, 140, 0), 3), 9: ((20, 20, 20), 3)}
 CONT_COL = (255, 255, 255)
@@ -87,6 +86,68 @@ def _corners(cx, cy, s):
 def _edge(cx, cy, s, d):
     a1, a2 = math.radians(270 + 60 * d), math.radians(330 + 60 * d)
     return (cx + s * math.cos(a1), cy + s * math.sin(a1)), (cx + s * math.cos(a2), cy + s * math.sin(a2))
+
+
+def _river_paths(ctx, pos, ox, oy, s):
+    """Rivers of the plots in `pos` as smooth pixel paths. A river runs along hex edges; each path goes from the middle
+    of one edge to the middle of the next, bending at the corner between them, so the edges join into one winding line
+    (three at a fork). At a source or mouth the path ends at the corner."""
+    at = {}                     # corner (rounded pixel) -> [(corner, middle of the edge)]
+    for i, (px, py) in pos.items():
+        for d in ctx.river_edges(i):
+            j = ctx.g.adj[i][d]
+            if j in pos and j < i:
+                continue        # the same edge, already added from the other plot
+            p1, p2 = _edge(px + ox, py + oy, s, d)
+            mid = ((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2)
+            for c in (p1, p2):
+                at.setdefault((round(c[0]), round(c[1])), []).append((c, mid))
+    out = []
+    for es in _merge_corners(at):
+        c = es[0][0]
+        if len(es) == 1:
+            out.append([es[0][1], c])
+        for a in range(len(es)):
+            for b in range(a + 1, len(es)):
+                m1, m2 = es[a][1], es[b][1]
+                out.append([tuple((1 - t) ** 2 * m1[k] + 2 * t * (1 - t) * c[k] + t * t * m2[k] for k in (0, 1))
+                            for t in [n / 8.0 for n in range(9)]])
+    return out
+
+
+def _merge_corners(at):
+    """Corner groups; corners whose rounded pixels differ by one (float noise) are the same corner."""
+    done = set()
+    for (x, y) in sorted(at):
+        if (x, y) in done:
+            continue
+        es = []
+        for k in ((x + a, y + b) for a in (0, 1) for b in (-1, 0, 1)):
+            if k in at and k not in done:
+                done.add(k)
+                es += at[k]
+        yield es
+
+
+def _draw_rivers(img, paths, width, bank):
+    """Anti-aliased: drawn four times larger on masks, then scaled down. Outline first, so joints stay clean."""
+    if not paths:
+        return
+    k = 4
+    x0 = max(0, int(min(p[0] for q in paths for p in q)) - width)
+    y0 = max(0, int(min(p[1] for q in paths for p in q)) - width)
+    x1 = min(img.width, int(max(p[0] for q in paths for p in q)) + width + 1)
+    y1 = min(img.height, int(max(p[1] for q in paths for p in q)) + width + 1)
+    for w, col in ((width + 2 * bank, RIVER_BANK), (width, RIVER_COL)):
+        mask = Image.new("L", ((x1 - x0) * k, (y1 - y0) * k), 0)
+        md = ImageDraw.Draw(mask)
+        r = w * k / 2.0
+        for q in paths:
+            pts = [((x - x0) * k, (y - y0) * k) for x, y in q]
+            md.line(pts, fill=255, width=int(w * k), joint="curve")
+            for x, y in (pts[0], pts[-1]):
+                md.ellipse([x - r, y - r, x + r, y + r], fill=255)
+        img.paste(col, (x0, y0), mask.resize((x1 - x0, y1 - y0), Image.LANCZOS))
 
 
 def _dashed(dr, p1, p2, fill, width, dash=5, gap=4):
@@ -166,10 +227,7 @@ def render_rings(ctx, a, path, radius=9, s=34):
         for d in ctx.cliff_edges(i):
             p1, p2 = _edge(px + ox, py + oy, s - 2, d)
             _dashed(dr, p1, p2, CLIFF_COL, 4, dash=3, gap=2)
-    for i, (px, py) in pos.items():
-        for d in ctx.river_edges(i):
-            p1, p2 = _edge(px + ox, py + oy, s, d)
-            dr.line([p1, p2], fill=RIVER_COL, width=5)
+    _draw_rivers(img, _river_paths(ctx, pos, ox, oy, s), 6, 1.5)
     # 5. labels
     labels = []
     for i, (px, py) in pos.items():
@@ -252,7 +310,7 @@ def render_rings(ctx, a, path, radius=9, s=34):
              ("res", RES_COL["bonus"], "加成资源"),
              ("text", None, "资源名后加 ? = 开局不可见 (需科技/市政)"),
              ("text", None, "格内下行: 粮/锤 (/金) 近似产出"),
-             ("line", RIVER_COL, "河流 (画在格边上)"), ("dash", CLIFF_COL, "悬崖"),
+             ("river", None, "河流 (沿格边流，两侧的格都算临河)"), ("dash", CLIFF_COL, "悬崖"),
              ("cont", None, "大陆分界 (黑底白虚线)"),
              ("line", RING_STYLE[3][0], "3 环边界"), ("line", RING_STYLE[5][0], "5 环边界"),
              ("line", RING_STYLE[9][0], "9 环边界"),
@@ -264,6 +322,8 @@ def render_rings(ctx, a, path, radius=9, s=34):
             dr.rectangle([lx, ly + 2, lx + 22, ly + 16], fill=col, outline=(60, 60, 60))
         elif kind in ("line",):
             dr.line([(lx, ly + 9), (lx + 22, ly + 9)], fill=col, width=4)
+        elif kind == "river":
+            _draw_rivers(img, [[(lx + t, ly + 9 + 3 * math.sin(t / 3.5)) for t in range(23)]], 5, 1.5)
         elif kind == "dash":
             _dashed(dr, (lx, ly + 9), (lx + 22, ly + 9), col, 4, 3, 2)
         elif kind == "cont":

@@ -147,16 +147,17 @@ class RiverEdges(unittest.TestCase):
         md.river_w[j] = True
         ctx = A.Context(md)
         g = ctx.g
-        self.assertEqual(ctx.river_edges(j), [W_])
-        self.assertEqual(ctx.river_edges(g.adj[j][W_]), [E])
+        # IsWOfRiver = the plot is west of the river, so the river is on its east edge
+        self.assertEqual(ctx.river_edges(j), [E])
+        self.assertEqual(ctx.river_edges(g.adj[j][E]), [W_])
         md.river_w[j] = False
         md.river_nw[j] = True
-        self.assertEqual(ctx.river_edges(j), [NW])
-        self.assertEqual(ctx.river_edges(g.adj[j][NW]), [SE])
+        self.assertEqual(ctx.river_edges(j), [SE])
+        self.assertEqual(ctx.river_edges(g.adj[j][SE]), [NW])
         md.river_nw[j] = False
         md.river_ne[j] = True
-        self.assertEqual(ctx.river_edges(j), [NE])
-        self.assertEqual(ctx.river_edges(g.adj[j][NE]), [SW])
+        self.assertEqual(ctx.river_edges(j), [SW])
+        self.assertEqual(ctx.river_edges(g.adj[j][SW]), [NE])
         # every other plot has no river edge
         self.assertEqual(sum(len(ctx.river_edges(i)) for i in range(n)), 2)
 
@@ -178,6 +179,62 @@ class RiverEdges(unittest.TestCase):
                     flags += 1
         self.assertGreater(flags, 100)
         self.assertEqual(total, 2 * flags)  # each flag = one edge seen from both plots (no off-map river edges)
+
+
+CAPTURES = os.path.join(MAPGEN, "capture", "captures")
+
+
+def capture_names():
+    return sorted(d for d in (os.listdir(CAPTURES) if os.path.isdir(CAPTURES) else [])
+                  if os.path.isfile(os.path.join(CAPTURES, d, "raw.log"))
+                  and os.path.isfile(os.path.join(CAPTURES, d, d + ".scoutmap.json")))
+
+
+class RiversMatchTheGame(unittest.TestCase):
+    @unittest.skipUnless(capture_names(), "no in-game captures")
+    def test_river_count_equals_the_games(self):
+        """Number of river edges of every plot = Plot:GetRiverCrossingCount recorded in real games."""
+        sys.path.insert(0, os.path.join(MAPGEN, "capture"))
+        import mapdump_format as F
+        checked = 0
+        for name in [n for n in capture_names() if "_small_" in n]:
+            with self.subTest(capture=name):
+                game = {}
+                for lines in F.read_blocks(os.path.join(CAPTURES, name, "raw.log")).values():
+                    p = F.parse_block(F.validate(lines)[2])
+                    cols = p.get("plot_columns") or []
+                    if p.get("plots") and "riverCross" in cols:
+                        a, b = cols.index("i"), cols.index("riverCross")
+                        game = {int(r[a]): int(r[b]) for r in p["plots"]}
+                self.assertTrue(game)
+                ctx = A.Context(mapsource.load(os.path.join(CAPTURES, name, name + ".scoutmap.json")))
+                self.assertEqual([i for i, v in game.items() if len(ctx.river_edges(i)) != v], [])
+                checked += 1
+        self.assertGreater(checked, 0)
+
+
+class RiverDrawing(unittest.TestCase):
+    def test_edges_join_into_one_line(self):
+        import render_png
+        md = synth(["ggggg"] * 5)
+        n, j = md.n, 2 * 5 + 2
+        md.river_w, md.river_nw = [False] * n, [False] * n
+        md.river_w[j] = md.river_nw[j] = True       # east and south-east edge: they share one corner
+        ctx = A.Context(md)
+        pos = {}
+        for (i, _d, dq, dr) in ctx.g.within(j, 2):
+            pos[i] = (34 * render_png.SQ3 * (dq + dr / 2.0), -1.5 * 34 * dr)
+        paths = render_png._river_paths(ctx, pos, 200, 200, 34)
+        self.assertEqual(sorted(len(p) for p in paths), [2, 2, 9])      # two ends and one bend
+
+
+class OldTables(unittest.TestCase):
+    def test_river_rules_need_a_current_table(self):
+        spec = {"rules": [{"id": "a", "sel": {"kind": "fresh"}}]}
+        self.assertFalse(filters.river_data_ok({"v": 1}, spec))
+        self.assertTrue(filters.river_data_ok({"v": A.WORLD_VERSION}, spec))
+        self.assertTrue(filters.river_data_ok({"v": 1}, {"rules": [{"id": "a", "sel": {"kind": "resource"}}]}))
+        self.assertTrue(filters.river_data_ok({"v": 1}, {"rules": [dict(spec["rules"][0], on=False)]}))
 
 
 class Reachability(unittest.TestCase):

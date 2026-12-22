@@ -550,7 +550,7 @@ function statsTable(st, texts, rules) {
 function renderTrial() {
   const t = TRIAL;
   if (!t) { $("#trial-out").innerHTML = ""; return; }
-  let h = `<div class="muted">按以往 ${t.runs.length} 个批次（同脚本、同尺寸）里存了摘要的 ${t.maps} 张图重新判断，不重新生成地图${t.no_probe ? `；${t.no_probe} 张旧结果没有摘要，未计入` : ""}${t.limited ? "；只取前 50000 张" : ""}。</div>`;
+  let h = `<div class="muted">按以往 ${t.runs.length} 个批次（同脚本、同尺寸）里存了摘要的 ${t.maps} 张图重新判断，不重新生成地图${t.no_probe ? `；${t.no_probe} 张旧结果没有摘要，未计入` : ""}${t.old_river ? `；${t.old_river} 张是旧版本刷的，河流和淡水数据有误，未计入` : ""}${t.limited ? "；只取前 50000 张" : ""}。</div>`;
   if (!t.maps) h += `<p class="muted">没有可用的地图：先用当前脚本和尺寸刷一批（新版本刷出的每张图都会存摘要）。</p>`;
   h += statsTable(t.stats, t.texts, t.rules);
   if (t.top && t.top.length) h += `<details><summary>通过的图（按分数，前 ${t.top.length} 张）</summary><table class="rows"><tr><th>分数</th><th>种子</th><th>文明</th><th>批次</th></tr>` +

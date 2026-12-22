@@ -8,7 +8,7 @@ Required fields (all per-plot lists have length W*H, plot index = y*W + x, odd-r
   resource_count[i] int             (0 if unknown)
   continent[i]    str|None          ContinentType of the plot (Plot:GetContinentType), None for water / none
   improvement[i]  str|None          ImprovementType (goody huts = IMPROVEMENT_GOODY_HUT etc.)
-  river_w/nw/ne[i], cliff_w/nw/ne[i]  bool  edge flags stored on the plot owning its W/NW/NE edge
+  river_w/nw/ne[i], cliff_w/nw/ne[i]  bool  "plot is W/NW/NE of the river (cliff)" = its E/SE/SW edge
                                     (TerrainBuilder.SetWOfRiver / Plot:IsWOfRiver / IsNWOfCliff ...)
   players         [{"player": id, "civ": CivilizationType, "leader": LeaderType, "major": bool, "plot": i}]
                                     plot -1 = no start plot
