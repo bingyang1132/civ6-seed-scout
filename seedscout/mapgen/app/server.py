@@ -38,7 +38,7 @@ import paths  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import validate  # noqa: E402
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",

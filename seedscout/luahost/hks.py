@@ -149,17 +149,29 @@ lua_Alloc = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, 
 class FixedArena:
     """Bump allocator over a VirtualAlloc'd region at a FIXED virtual address, so every heap
     address the VM sees is identical from run to run (experiment: Havok's table iteration order
-    for string/table keys depends on object addresses).  Memory is never reused; fine for
-    map-generation sized workloads (size is reserved+committed up front)."""
-    def __init__(self, base=0x0000_0100_0000_0000, size=1 << 30):
+    for string/table keys depends on object addresses).  Memory is never reused, so the bump pointer
+    grows with everything the VM ever allocated (a Huge map: 0.7-1.2 GB, while the live Lua heap stays
+    ~30 MB); the whole size is reserved up front and committed in CHUNK steps as the pointer grows, so
+    a large reservation costs address space only."""
+    CHUNK = 16 << 20
+
+    def __init__(self, base=0x0000_0100_0000_0000, size=4 << 30):
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.VirtualAlloc.restype = ctypes.c_void_p
         k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
-        p = k32.VirtualAlloc(base, size, 0x3000, 0x04)    # MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE
+        p = k32.VirtualAlloc(base, size, 0x2000, 0x04)    # MEM_RESERVE, PAGE_READWRITE
         if p != base:
             raise OSError(f"VirtualAlloc at fixed base failed: {p!r} err={ctypes.get_last_error()}")
         self.base, self.size, self.top = base, size, base
+        self.committed = base                               # [base, committed) is usable
         self.sizes = {}
+
+        def commit(end):
+            want = min(base + size, base + -(-(end - base) // self.CHUNK) * self.CHUNK)
+            if not k32.VirtualAlloc(self.committed, want - self.committed, 0x1000, 0x04):   # MEM_COMMIT
+                return False
+            self.committed = want
+            return True
 
         def alloc(ud, ptr, osize, nsize):
             if nsize == 0:
@@ -169,6 +181,8 @@ class FixedArena:
                 return ptr
             n = (nsize + 15) & ~15
             if self.top + n > self.base + self.size:
+                return None
+            if self.top + n > self.committed and not commit(self.top + n):
                 return None
             q = self.top
             self.top += n

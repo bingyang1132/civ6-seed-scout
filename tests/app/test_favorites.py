@@ -20,6 +20,11 @@ def sample(**kw):
 
 
 class ShareCodeTest(unittest.TestCase):
+    def test_vanilla_script_ids(self):
+        # vanilla map scripts are "XP2:<file>": favourites and share codes must accept them
+        it = sample(script="XP2:Continents.lua")
+        self.assertEqual(fav.parse_code(fav.share_code(it))["setup"]["script"], "XP2:Continents.lua")
+
     def test_roundtrip(self):
         it = sample()
         code = fav.share_code(it)

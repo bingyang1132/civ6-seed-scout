@@ -206,7 +206,9 @@ def work(job):
         row["postpass"] = [e.get("key") for e in dec if isinstance(e, dict) and e.get("run")]
     row["post_mods"] = job.get("post_mods", "auto")
     if res.get("error"):
-        row.update(status="error", error=str(res["error"])[-2000:], stage=res.get("stage"))
+        # total_s / peak_mb as for a finished map (the run table showed a script error as "0 s")
+        row.update(status="error", error=str(res["error"])[-2000:], stage=res.get("stage"),
+                   total_s=round(time.time() - t0, 2), peak_mb=_peak_mb())
         return row
     outdir = os.path.join(job["out"], "maps", job["name"])
     md = build_mapdata(s, outdir)

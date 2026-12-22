@@ -7,9 +7,19 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&": "&am
 const yn = b => b == null ? "-" : (b ? "是" : "否");
 const dash = v => v == null ? "-" : v;
 
+const OFFLINE_MSG = "连不上刷图器后台：控制台窗口可能被关了，请重新打开 SeedScout.exe";
+let BADGE_HTML = null;   // header badge as it was before the connection was lost (null = connected)
+function setOffline(off) {
+  const b = $("#envbadge");
+  if (off && BADGE_HTML === null) { BADGE_HTML = b.innerHTML; b.innerHTML = `<span class="bad" title="${OFFLINE_MSG}">后台已断开</span>`; }
+  else if (!off && BADGE_HTML !== null) { b.innerHTML = BADGE_HTML; BADGE_HTML = null; }
+}
 async function api(path, body) {
   const opt = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
-  const r = await fetch(path, opt);
+  let r;
+  try { r = await fetch(path, opt); }
+  catch (e) { setOffline(true); throw new Error(OFFLINE_MSG); }   // the server is gone (browser text: "Failed to fetch")
+  setOffline(false);
   let j = null;
   try { j = await r.json(); } catch (e) { throw new Error("服务器返回了非 JSON（" + r.status + "）"); }
   if (!r.ok) throw new Error(j && j.error || ("HTTP " + r.status));

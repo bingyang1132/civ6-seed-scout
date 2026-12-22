@@ -112,6 +112,53 @@ class RunJobTest(unittest.TestCase):
         self.assertIsNone(roll._test_failure_hook())
 
 
+# Child process for ArenaTest (the arena sits at a fixed address and can be created once per process): churns
+# 300 strings of 1 MB (string.rep's buffer growth makes that ~1.6 GB of arena) while the live heap stays tiny,
+# prints the bytes the arena handed out.
+_ARENA_CHILD = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import session                      # puts luahost/ on sys.path
+    import fastcall, hks
+    arena = fastcall.make_arena()
+    L = hks.HksState(arena=arena)
+except Exception as e:                  # no game / Havok DLL on this machine
+    print("SKIP %s: %s" % (type(e).__name__, e)); sys.exit(0)
+n = L.run("local n = 0 for i = 1, 300 do n = n + #string.rep('x', 1048576 + i) end return n")[0]
+if getattr(arena, "c_arena", False):
+    b, size, top, calls = fastcall._mgfast.arena_info()
+else:
+    top = arena.top
+print("USED %d %d" % (top - arena.base, n))
+"""
+
+
+class ArenaTest(unittest.TestCase):
+    """The Lua arena is a bump allocator (frees are never reused, so heap addresses repeat run to run): it has to hold
+    everything a map ever allocates, not only the live heap. 0.4.3 capped it at 1 GB, and some Huge maps with
+    non-default options failed with "Error: Out of memory." ."""
+
+    def run_child(self, env):
+        import subprocess
+        p = subprocess.run([sys.executable, "-c", _ARENA_CHILD, ENGINE], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=600, env=dict(os.environ, **env))
+        out = p.stdout.strip().splitlines()
+        self.assertEqual(p.returncode, 0, p.stdout[-2000:] + p.stderr[-2000:])
+        if out and out[-1].startswith("SKIP"):
+            self.skipTest(out[-1])
+        self.assertTrue(out and out[-1].startswith("USED "), p.stdout[-2000:] + p.stderr[-2000:])
+        used, n = map(int, out[-1].split()[1:])
+        self.assertGreater(used, 1 << 30)            # the old cap really was exceeded
+        self.assertGreater(n, 300 << 20)
+
+    def test_churn_over_1gb_c_arena(self):
+        self.run_child({})
+
+    def test_churn_over_1gb_python_arena(self):
+        self.run_child({"MAPGEN_NO_CEXT": "1"})
+
+
 def _write(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:

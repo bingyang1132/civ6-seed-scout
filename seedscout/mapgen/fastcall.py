@@ -22,7 +22,12 @@ try:
 except ImportError as _e:   # noqa: F841
     _mgfast = None
 
-ARENA_BASE, ARENA_SIZE = 0x0000_0100_0000_0000, 1 << 30     # = hks.FixedArena defaults
+# = hks.FixedArena defaults. The arena is a bump allocator (frees are never reused, so addresses stay identical
+# run to run): it must hold everything the VM ever allocates, not just the live heap. 1 GB (up to 0.4.3) was too
+# small for some Huge maps with non-default options (Northern_Mountains, old/hot/wet/high/abundant/legendary: 1.17
+# GB, live heap ~28 MB) -> "Error: Out of memory." that the game, whose allocator reuses memory, never hits.
+# Reserved only; committed as the pointer grows, so maps below 1 GB use the same memory and addresses as before.
+ARENA_BASE, ARENA_SIZE = 0x0000_0100_0000_0000, 4 << 30
 
 
 def available():
