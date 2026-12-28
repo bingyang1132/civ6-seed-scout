@@ -14,6 +14,8 @@ item = {
               carry rules: requirement sets are shared separately as "SR1:" codes, app/filterspec.py)
   "result":   {"civ_zh", "leader_zh", "score", "status", "fails", "metrics"}   as shown when it was saved
   "fingerprint": gameplay-DB fingerprint (hidmeta.fingerprint) when saved
+  "map_fp":   map fingerprint (mapfp.combine: map scripts + map data) of the run that made the map | null (older
+              items); compared part by part with this machine's
   "origin":   {"run_id", "tag"} | null     the run it came from (its map may be deleted later)
   "regen":    {"run_id", "tag"} | null     the run that regenerated it on demand
 }
@@ -23,12 +25,18 @@ so the setup does not depend on the saving machine's enabled-mod list.
 Share code: "SS1:" + base64url(compact JSON) with keys
     s script, z size, M majors, C city states, h human leader ("" = random), m map seed, g game seed,
     p post_mods, f DB fingerprint, k key city states (optional), n note (optional, <= 200 chars)
+The map fingerprint, when known, is written as a FIRST "f" key before everything else, so the JSON object holds "f"
+twice: a JSON reader keeps the last one, so every older version reads the DB fingerprint exactly as before (a new key
+would make them reject the code), and parse_code() takes the first one. Codes without it are unchanged.
 A map made with non-default advanced-setup options (setup "map_options", e.g. {"sea_level": 3}) gets the prefix
 "SS2:" and the extra key o = {MapConfiguration id: value} (non-default values only); everything else is the same.
 All-default maps keep writing SS1 codes, byte for byte as before, so they still import into old versions.
-Compatibility: SS1 codes (old or new) import as "all defaults". Versions up to 0.3.0 reject an SS2 code with
+A map made with map-affecting game modes (vanilla profile only; setup "game_modes", e.g. ["apocalypse"],
+mapgen/gamemodes.py) gets the prefix "SS3:" and the extra key e = [mode key, ...] (non-empty, registry order); "o"
+may be present as in SS2. Maps without game modes keep writing SS1 / SS2 exactly as before.
+Compatibility: SS1 codes (old or new) import as "all defaults"; SS1 / SS2 codes import as "no game modes". Versions up to 0.3.0 reject an SS2 code with
 "分享码版本 SS2 不支持，请升级刷图器" (they accept only SS1 and reject unknown keys), so an old version never
-regenerates such a map silently with the default options.
+regenerates such a map silently with the default options. Likewise versions before game modes reject SS3 codes.
 Everything imported (file or code) is validated strictly (types, lengths, patterns, ranges) and only ever used as
 data: a regenerated map goes through the same validated run-spec path as a normal request.
 """
@@ -43,6 +51,7 @@ import time
 FORMAT = "autociv-favorites"
 CODE_PREFIX = "SS1:"
 CODE_PREFIX_OPTIONS = "SS2:"      # SS1 + "o" (non-default map options)
+CODE_PREFIX_MODES = "SS3:"        # SS2 + "e" (map-affecting game modes; "o" optional)
 MAX_CODE = 3000
 MAX_ITEMS = 5000
 MAX_IMPORT = 1000
@@ -53,9 +62,12 @@ RX_LEADER = re.compile(r"^LEADER_[A-Z0-9_]{1,80}$")
 RX_CIV = re.compile(r"^CIVILIZATION_[A-Z0-9_]{1,80}$")
 RX_POST = re.compile(r"^(auto|none|[a-z0-9_]{1,40}(,[a-z0-9_]{1,40}){0,15})$")
 RX_FP = re.compile(r"^[0-9a-f]{6,64}$")
+RX_MAPFP = re.compile(r"^[0-9a-z:\-]{1,40}$")      # loose: another shape from a later version is kept, not compared
 RX_ID = re.compile(r"^[0-9a-f]{12}$")
 RX_OPT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$")
 MAX_OPTS = 16
+RX_MODE = re.compile(r"^[a-z][a-z_]{0,39}$")
+MAX_MODES = 8
 _lock = threading.Lock()
 
 
@@ -98,7 +110,7 @@ def now():
 def dedupe_key(setup):
     return (setup["script"], setup["size"], setup["majors"], setup["city_states"], setup.get("human") or "",
             setup["map_seed"], setup["game_seed"], setup.get("post_mods") or "auto",
-            tuple(sorted((setup.get("map_options") or {}).items())))
+            tuple(sorted((setup.get("map_options") or {}).items())), tuple(setup.get("game_modes") or ()))
 
 
 # ------------------------------------------------------------------ validation helpers
@@ -140,6 +152,29 @@ def clean_map_options(v):
     return out
 
 
+def clean_game_modes(v):
+    """[game mode key, ...] (map-affecting modes, mapgen/gamemodes.py; [] = none). Shape only, sorted and
+    de-duplicated: whether this machine can build the mode's data is checked when the map is regenerated
+    (server.check_setup / build_run_spec)."""
+    if v in (None, "", []):
+        return []
+    if not isinstance(v, list) or len(v) > MAX_MODES:
+        raise FavError("游戏模式格式错误")
+    out = []
+    for k in v:
+        if not isinstance(k, str) or not RX_MODE.match(k):
+            raise FavError("游戏模式格式错误")
+        if k not in out:
+            out.append(k)
+    try:                      # registry order when the key is known (same order the run spec uses)
+        import gamemodes
+        order = {m["key"]: i for i, m in enumerate(gamemodes.MODES)}
+        out.sort(key=lambda k: (order.get(k, len(order)), k))
+    except ImportError:
+        out.sort()
+    return out
+
+
 def clean_tags(tags):
     if tags in (None, ""):
         return []
@@ -177,6 +212,7 @@ def clean_setup(s):
         raise FavError("关键城邦格式错误")
     out["key_city_states"] = [_str(x, 100, "关键城邦", RX_CIV, False) for x in k]
     out["map_options"] = clean_map_options(s.get("map_options"))
+    out["game_modes"] = clean_game_modes(s.get("game_modes"))
     return out
 
 
@@ -211,7 +247,8 @@ def clean_item(x, keep_local=False):
           "created": _str(x.get("created"), 19, "时间") or now(),
           "note": _str(x.get("note"), 2000, "备注"), "tags": clean_tags(x.get("tags")),
           "setup": clean_setup(x.get("setup")),
-          "fingerprint": _str(x.get("fingerprint"), 64, "指纹", RX_FP) or None}
+          "fingerprint": _str(x.get("fingerprint"), 64, "指纹", RX_FP) or None,
+          "map_fp": x["map_fp"] if isinstance(x.get("map_fp"), str) and RX_MAPFP.match(x["map_fp"]) else None}
     f = x.get("filter")
     it["filter"] = _clean_json_value(f) if isinstance(f, dict) else None
     r = x.get("result")
@@ -228,8 +265,8 @@ KEY_METRICS = ("key_cs", "nearest_key_cs", "foreign", "sea", "ocean", "coastal",
                "mtn", "mtn_n")
 
 
-def item_from_run(run_meta, row, fingerprint):
-    """Favourite from a run's run.json + one result row."""
+def item_from_run(run_meta, row, fingerprint, map_fp=None):
+    """Favourite from a run's run.json + one result row. map_fp: map fingerprint recorded with the run."""
     sp = (run_meta or {}).get("spec") or {}
     post = sp.get("post_mods") or "auto"
     if isinstance(row.get("postpass"), list):          # the post-pass mods that actually ran for this map
@@ -240,14 +277,15 @@ def item_from_run(run_meta, row, fingerprint):
              "human": sp.get("human") or "", "human_zh": sp.get("human_zh") or "",
              "map_seed": row.get("map_seed"), "game_seed": row.get("game_seed"), "post_mods": post,
              "key_city_states": list(((sp.get("filter") or {}).get("key_city_states")) or []),
-             "map_options": dict(sp.get("map_options") or {})}
+             "map_options": dict(sp.get("map_options") or {}),
+             "game_modes": list(sp.get("game_modes") or [])}
     m = row.get("metrics") or {}
     res = {"civ_zh": row.get("civ_zh"), "leader_zh": row.get("leader_zh"), "score": row.get("score"),
            "status": row.get("status"), "fails": row.get("fails") or [],
            "metrics": {k: m[k] for k in KEY_METRICS if k in m}}
     it = {"id": new_id(), "created": now(), "note": "", "tags": [], "setup": setup,
           "filter": req.get("filter") if isinstance(req.get("filter"), dict) else None, "result": res,
-          "fingerprint": fingerprint, "origin": {"run_id": run_meta.get("id"), "tag": row.get("tag")}, "regen": None}
+          "fingerprint": fingerprint, "map_fp": map_fp, "origin": {"run_id": run_meta.get("id"), "tag": row.get("tag")}, "regen": None}
     return clean_item(it, keep_local=True)
 
 
@@ -269,10 +307,14 @@ def merge(items, new_items):
 
 # ------------------------------------------------------------------ export / import file
 def export_doc(items, fingerprint):
-    keep = ("created", "note", "tags", "setup", "filter", "result", "fingerprint")
+    keep = ("created", "note", "tags", "setup", "filter", "result", "fingerprint", "map_fp")
     # version 2 only when an item carries non-default map options: versions up to 0.3.0 read version 1 only and
     # would drop the options silently (their clean_setup ignores unknown keys), so they must refuse such a file
-    ver = 2 if any((i.get("setup") or {}).get("map_options") for i in items) else 1
+    # version 3 likewise when an item carries game modes (versions before game modes read only 1 / 2)
+    if any((i.get("setup") or {}).get("game_modes") for i in items):
+        ver = 3
+    else:
+        ver = 2 if any((i.get("setup") or {}).get("map_options") for i in items) else 1
     return {"format": FORMAT, "version": ver, "exported": now(), "fingerprint": fingerprint,
             "items": [{k: i.get(k) for k in keep} for i in items]}
 
@@ -280,7 +322,7 @@ def export_doc(items, fingerprint):
 def parse_export(doc):
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise FavError("不是刷图器导出的收藏文件")
-    if doc.get("version") not in (1, 2):
+    if doc.get("version") not in (1, 2, 3):
         raise FavError("收藏文件版本 %r 不支持" % doc.get("version"))
     items = doc.get("items")
     if not isinstance(items, list) or len(items) > MAX_IMPORT:
@@ -301,8 +343,14 @@ def share_code(item):
         d["n"] = item["note"][:200]
     if s.get("map_options"):
         d["o"] = {k: s["map_options"][k] for k in sorted(s["map_options"])}
-    raw = json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return (CODE_PREFIX_OPTIONS if d.get("o") else CODE_PREFIX) + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    if s.get("game_modes"):
+        d["e"] = list(s["game_modes"])
+    raw = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+    if item.get("map_fp") and d.get("f"):
+        raw = '{"f":%s,' % json.dumps(item["map_fp"]) + raw[1:]       # first of two "f" keys, see the module text
+    raw = raw.encode("utf-8")
+    prefix = CODE_PREFIX_MODES if d.get("e") else CODE_PREFIX_OPTIONS if d.get("o") else CODE_PREFIX
+    return prefix + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def parse_code(code):
@@ -315,24 +363,34 @@ def parse_code(code):
     m = re.match(r"^SS(\d+):([A-Za-z0-9_\-]+)$", code)
     if not m:
         raise FavError("不是分享码（应以 SS1: 开头）")
-    if m.group(1) not in ("1", "2"):
+    if m.group(1) not in ("1", "2", "3"):
         raise FavError("分享码版本 SS%s 不支持，请升级刷图器" % m.group(1))
     b = m.group(2)
     try:
         raw = base64.urlsafe_b64decode(b + "=" * (-len(b) % 4))
-        d = json.loads(raw.decode("utf-8"))
+        first = []
+
+        def pairs(p):
+            f = [v for k, v in p if k == "f"]
+            first.extend(f[:1] if len(f) > 1 else [])
+            return dict(p)
+        d = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
     except (ValueError, UnicodeDecodeError):
         raise FavError("分享码已损坏（无法解码）")
-    allowed = "szMChmgpfkn" + ("o" if m.group(1) == "2" else "")
+    allowed = "szMChmgpfkn" + {"1": "", "2": "o", "3": "oe"}[m.group(1)]
     if not isinstance(d, dict) or set(d) - set(allowed):
         raise FavError("分享码内容错误")
     if m.group(1) == "2" and not isinstance(d.get("o"), dict):
         raise FavError("分享码内容错误")
+    if m.group(1) == "3" and (not isinstance(d.get("e"), list) or not d["e"]
+                              or ("o" in d and not isinstance(d["o"], dict))):
+        raise FavError("分享码内容错误")
     setup = {"script": d.get("s"), "size": d.get("z"), "majors": d.get("M"), "city_states": d.get("C"),
              "human": d.get("h") or "", "map_seed": d.get("m"), "game_seed": d.get("g"), "post_mods": d.get("p"),
-             "key_city_states": d.get("k") or [], "map_options": d.get("o") or {}}
+             "key_city_states": d.get("k") or [], "map_options": d.get("o") or {},
+             "game_modes": d.get("e") or []}
     for k in ("majors", "city_states", "map_seed", "game_seed"):
         if isinstance(setup[k], bool) or not isinstance(setup[k], int):
             raise FavError("分享码内容错误")
     return clean_item({"note": d.get("n") or "", "tags": ["分享码导入"], "setup": setup, "filter": None,
-                       "result": {}, "fingerprint": d.get("f")})
+                       "result": {}, "fingerprint": d.get("f"), "map_fp": first[0] if first else None})

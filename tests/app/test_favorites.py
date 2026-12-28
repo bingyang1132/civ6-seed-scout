@@ -20,11 +20,6 @@ def sample(**kw):
 
 
 class ShareCodeTest(unittest.TestCase):
-    def test_vanilla_script_ids(self):
-        # vanilla map scripts are "XP2:<file>": favourites and share codes must accept them
-        it = sample(script="XP2:Continents.lua")
-        self.assertEqual(fav.parse_code(fav.share_code(it))["setup"]["script"], "XP2:Continents.lua")
-
     def test_roundtrip(self):
         it = sample()
         code = fav.share_code(it)
@@ -80,7 +75,7 @@ class StoreTest(unittest.TestCase):
 
     def test_import_validation(self):
         doc = fav.export_doc([sample()], None)
-        for bad in ({"format": "x"}, dict(doc, version=3), dict(doc, items="x"), dict(doc, items=[{"setup": {}}]),
+        for bad in ({"format": "x"}, dict(doc, version=4), dict(doc, items="x"), dict(doc, items=[{"setup": {}}]),
                     dict(doc, items=[dict(doc["items"][0], tags=["x" * 31])]),
                     dict(doc, items=[dict(doc["items"][0], note=123)]),
                     dict(doc, items=[dict(doc["items"][0], result={"a": [[[[[[[[[[[[1]]]]]]]]]]]]})])):

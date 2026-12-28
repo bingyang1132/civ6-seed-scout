@@ -109,7 +109,7 @@ def load_session_dir(path):
             "map_size_index": msi, "ruleset": meta.get("ruleset"), "database": meta.get("database"),
             "source": path, "kind": "session", "map_cfg": meta.get("map_cfg"), "result": meta.get("result")}
     info["map_size"] = None  # filled from the Maps table (W, H) by analyze.Context
-    return MapData(W, H, wrap_x=True, info=info, players=players, **kw)
+    return MapData(W, H, wrap_x=meta.get("wrap_x", True), info=info, players=players, **kw)
 
 
 def load_json(path):

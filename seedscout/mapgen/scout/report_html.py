@@ -163,18 +163,22 @@ def _strategic_html(a, filter_result=None):
     return "<tr><th>%d 环内战略（格数）</th><td>%s</td></tr>" % (N, txt or "无")
 
 
-EXPERIMENTAL_NOTE = ("试验性（未与实机逐格对比）：这张图按原版风云变幻（没有启用和而不同）的数据生成。原版模式还没有和游戏里的"
-                     "实际地图逐格对比过，地形、资源、出生点都可能和实机不同，开局前请自己确认。")
+EXPERIMENTAL_NOTE = ("试验性：这张图按原版风云变幻（没有启用和而不同）的数据生成。原版模式已和实机逐格对比过 2 局（大陆、小），"
+                     "完全一致；其他地图和尺寸还没有对比过。")
 
 
 OPTIONS_NOTE = ("未与实机对比：非默认高级设置生成的地图还没有和游戏里的实际地图逐格对比过（默认设置已对比），"
                 "可能和实机不同，开局前请自己确认。")
 
 
-def write_report(ctx, a, outdir, filter_result=None, experimental=False, map_options_text=""):
+def write_report(ctx, a, outdir, filter_result=None, experimental=False, map_options_text="", game_modes_text="",
+                 map_fp="", map_fp_note=""):
     """experimental: maps from the vanilla (non-HID) data profile get a banner (EXPERIMENTAL_NOTE).
     map_options_text: the map's non-default advanced-setup options in Chinese ("" = all defaults); shown with
-    OPTIONS_NOTE so the player sets the same values in the game."""
+    OPTIONS_NOTE so the player sets the same values in the game.
+    game_modes_text: the map-affecting game modes it was generated with in Chinese ("" = none)
+    so the player turns on the same modes in the game.
+    map_fp, map_fp_note: map fingerprint of the batch (app/mapfp.py) and a remark on it ("" = not recorded)."""
     os.makedirs(outdir, exist_ok=True)
     rp = render_png.render_rings(ctx, a, os.path.join(outdir, "scout_rings.png"))
     tp = render_png.render_thumbnail(ctx, a, os.path.join(outdir, "scout_map.png"))
@@ -196,17 +200,23 @@ th{background:#f0ece4} td.num{text-align:right} tr.key td{background:#fff3c4;fon
 .grid{display:flex;flex-wrap:wrap;gap:24px} .muted{color:#777;font-size:13px} img{max-width:100%%;border:1px solid #bbb}
 pre{font-family:"Microsoft YaHei UI",monospace;font-size:14.5px;line-height:1.15;background:#fafaf5;padding:8px}
 .exp{background:#fff3c4;border:2px solid #d9a400;color:#5a4300;font-weight:bold;padding:8px 12px;border-radius:4px;margin:0 0 10px}
-</style></head><body>""" % (hexgeo.RENDERER, _e(m["map_seed"]), _e(m["game_seed"])))
+</style></head><body>""" % (hexgeo.RENDERER, _e(m["game_seed"]), _e(m["map_seed"])))
     if experimental:
         P.append('<div class="exp">%s</div>' % _e(EXPERIMENTAL_NOTE))
     if map_options_text:
         P.append('<div class="exp">高级设置（非默认，开局时在游戏的“高级设置”里设成一样）：%s<br>%s</div>'
                  % (_e(map_options_text), _e(OPTIONS_NOTE)))
+    if game_modes_text:
+        P.append('<div class="exp">游戏模式（开局时在游戏设置里勾选同样的模式）：%s</div>'
+                 % _e(game_modes_text))
     P.append("<div class=hdr><h1>刷图报告：%s（%s） · %s</h1>" % (_e(s["civ_zh"]), _e(s["leader_zh"]), _e(m["script"])))
-    P.append('<div class="seeds">地图种子<b>%s</b> 游戏种子<b>%s</b> 地图 %s · 尺寸 %s（%dx%d）</div>' % (
-        _e(m["map_seed"]), _e(m["game_seed"]), _e(m["script"]), _e(m["map_size_zh"]), m["W"], m["H"]))
+    P.append('<div class="seeds">游戏种子<b>%s</b> 地图种子<b>%s</b> 地图 %s · 尺寸 %s（%dx%d）</div>' % (
+        _e(m["game_seed"]), _e(m["map_seed"]), _e(m["script"]), _e(m["map_size_zh"]), m["W"], m["H"]))
     P.append('<p class="muted">数据来源：%s（%s）。离线生成结果依赖当前启用的模组和游戏版本，换了模组组合后同一组种子会得到不同的图；'
              '文明/城邦名单若来自 session.py 的默认占位设置，不代表真实开局的随机结果。</p></div>' % (_e(m["source"]), _e(m["kind"])))
+    if map_fp:
+        P.append('<p class="muted">地图指纹：%s%s。另一台电脑的地图指纹也是这个，同一组种子才会是同一张图。</p>'
+                 % (_e(map_fp), ("（%s）" % _e(map_fp_note)) if map_fp_note else ""))
     if filter_result:
         fr = filter_result
         P.append("<p>筛选：%s，分数 %s%s</p>" % ('<span class="ok">通过</span>' if fr["pass"] else '<span class="bad">未通过</span>',

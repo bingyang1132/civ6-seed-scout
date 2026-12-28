@@ -15,7 +15,7 @@
 """
 
 # version of the analysis + report output; cached reports of another version are rendered again (app/engine.py)
-RENDERER = 2      # 2: rivers and cliffs on the right edges, rivers drawn as rivers
+RENDERER = 3      # 3: game seed before map seed, as in the game; 2: rivers and cliffs on the right edges, rivers drawn as rivers
 
 DX = (0, 1, 1, 0, -1, -1)
 DY = (1, 0, -1, -1, 0, 1)

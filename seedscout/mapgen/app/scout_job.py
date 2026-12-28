@@ -87,7 +87,24 @@ def map_options_text(map_dir):
         return "，".join("%s=%s" % kv for kv in sorted(mo.items()))
 
 
-def report(map_dir, spec, outdir):
+def game_modes_text(map_dir):
+    """Chinese names of the map-affecting game modes recorded by session.py in meta.json ("" = none, or a map made
+    before game modes existed)."""
+    try:
+        with open(os.path.join(map_dir, "meta.json"), encoding="utf-8") as f:
+            gm = json.load(f).get("game_modes") or []
+    except (OSError, ValueError):
+        return ""
+    if not gm or not isinstance(gm, list):
+        return ""
+    try:
+        import gamemodes
+        return gamemodes.describe(gm)
+    except Exception:  # noqa: BLE001
+        return "、".join(str(k) for k in gm)
+
+
+def report(map_dir, spec, outdir, map_fp="", map_fp_note=""):
     import filters
     import report_html
     A, md, ctx = _load(map_dir)
@@ -95,7 +112,9 @@ def report(map_dir, spec, outdir):
     ev = filters.evaluate(a, spec)
     # maps generated from vanilla (non-HID) data are experimental: never compared plot by plot with the game
     return report_html.write_report(ctx, a, outdir, filter_result=ev, experimental=data_profile(map_dir) == "vanilla",
-                                    map_options_text=map_options_text(map_dir))
+                                    map_options_text=map_options_text(map_dir),
+                                    game_modes_text=game_modes_text(map_dir),
+                                    map_fp=map_fp, map_fp_note=map_fp_note)
 
 
 def main(argv=None):
@@ -107,6 +126,8 @@ def main(argv=None):
     ap.add_argument("--map", required=True)
     ap.add_argument("--filter", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--map-fp", default="", help="map fingerprint shown in the report")
+    ap.add_argument("--map-fp-note", default="")
     a = ap.parse_args(argv)
     _setup(a.engine_dir)
     spec = _spec(a.filter)
@@ -117,7 +138,7 @@ def main(argv=None):
             json.dump(row, f, ensure_ascii=False)
         os.replace(tmp, a.out)
     else:
-        print(report(a.map, spec, a.out))
+        print(report(a.map, spec, a.out, a.map_fp, a.map_fp_note))
 
 
 if __name__ == "__main__":

@@ -74,6 +74,16 @@ def _report_version(html):
         return ""
 
 
+def map_fp_of(run_meta, ran):
+    """(map fingerprint, remark) of one map of a run: the components recorded in run.json when the batch started
+    (server.build_run_spec) + the post-pass entries that ran for this map. ("", "") for older runs."""
+    comp = ((run_meta or {}).get("spec") or {}).get("map_fp")
+    if not isinstance(comp, dict) or not isinstance(ran, list):
+        return "", ""
+    import mapfp
+    return mapfp.combine(comp, [k for k in ran if isinstance(k, str)]) or "", mapfp.report_note(comp)
+
+
 def tag_of(m, g):
     return "m%d_g%d" % (m, g)
 
@@ -106,6 +116,17 @@ def map_options_arg(opts):
                 or not -999 <= v <= 999:
             raise EngineError("高级设置格式错误")
         out.append("%s=%d" % (k, v))
+    return ",".join(out)
+
+
+def game_modes_arg(modes):
+    """["apocalypse", "secret_societies"] -> "apocalypse,secret_societies" for session.py / roll.py --game-modes. The
+    spec's modes were checked by server.build_run_spec (gamemodes.parse / problems); re-checked here (shape only)."""
+    out = []
+    for k in modes or []:
+        if not isinstance(k, str) or not re.match(r"^[a-z][a-z_]{0,39}$", k) or k in out:
+            raise EngineError("游戏模式格式错误")
+        out.append(k)
     return ",".join(out)
 
 
@@ -478,6 +499,10 @@ class LocalEngine:
         os.makedirs(out, exist_ok=True)
         cmd = [python, os.path.join(paths.APP_DIR, "scout_job.py"), "report", "--engine-dir", engine_dir,
                "--map", mdir, "--filter", os.path.join(d, "filter.json"), "--out", out]
+        fp = map_fp_of(_read_json(os.path.join(d, "run.json")),
+                       ((_read_json(os.path.join(mdir, "meta.json")) or {}).get("postpass") or {}).get("ran"))
+        if fp[0]:
+            cmd += ["--map-fp", fp[0], "--map-fp-note", fp[1]]
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                            creationflags=CREATE_NO_WINDOW)
         if p.returncode != 0 or not os.path.isfile(html):
@@ -508,6 +533,7 @@ class LocalEngine:
                 "human": sp.get("human"), "human_zh": sp.get("human_zh"), "filter_text": sp.get("filter_text"),
                 "profile": sp.get("profile") or "hid", "experimental": bool(sp.get("experimental")),
                 "map_options": sp.get("map_options") or {}, "map_options_text": sp.get("map_options_text") or "",
+                "game_modes": sp.get("game_modes") or [], "game_modes_text": sp.get("game_modes_text") or "",
                 "progress": prog}
 
     def _set_state(self, d, status, **kw):
@@ -650,6 +676,8 @@ class LocalEngine:
                     cmd += ["--mod-list", os.path.join(r.dir, "mod_list.json")]
                 if sp.get("map_options"):              # non-default advanced-setup options (validated ints)
                     cmd += ["--map-options", map_options_arg(sp["map_options"])]
+                if sp.get("game_modes"):               # map-affecting game modes (vanilla profile; validated keys)
+                    cmd += ["--game-modes", game_modes_arg(sp["game_modes"])]
                 rc, out, to = self._run_cmd(r, cmd, log, 1800)
                 if r.stop_flag.is_set():
                     return
@@ -741,6 +769,8 @@ class RollEngine(LocalEngine):
             cmd += ["--mod-list", os.path.join(d, "mod_list.json")]
         if spec.get("map_options"):
             cmd += ["--map-options", map_options_arg(spec["map_options"])]
+        if spec.get("game_modes"):
+            cmd += ["--game-modes", game_modes_arg(spec["game_modes"])]
         total = len(pairs) if pairs is not None else sd["count"]
         meta = {"id": run_id, "engine": self.name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "spec": spec,
                 "pairs": pairs if pairs is not None else [None] * total, "cmd": cmd}

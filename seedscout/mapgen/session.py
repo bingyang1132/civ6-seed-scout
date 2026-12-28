@@ -9,6 +9,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -218,10 +219,21 @@ def find_script(which, name, dirs=None):
     raise FileNotFoundError("map script %s:%s not found" % (which, name))
 
 
+def script_wrap_x(path):
+    """East-west wrap a map script asks for: WrapX of its GetMapInitData (InlandSea.lua and Tilted_Axis.lua: false);
+    the core's default, true, for scripts without that function. Read from the text because the world is built before
+    the script runs; Session.run() checks it against the function's real result.."""
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        src = re.sub(r"--[^\n]*", "", f.read())
+    m = re.search(r"\bfunction\s+GetMapInitData\b(.*?)(?=^function\b|\Z)", src, re.S | re.M)
+    w = re.search(r"\bWrapX\s*=\s*(true|false)\b", m.group(1)) if m else None
+    return w is None or w.group(1) == "true"
+
+
 class Session:
     def __init__(self, script, size, map_seed, game_seed, ruleset="hd", map_cfg=None, game_cfg=None,
                  game_predraws=0, native_fractal=True, lenient=False, players=None, start_era="ERA_ANCIENT",
-                 city_state_defaults="hid", post_mods="auto", mod_list=None, players_path=None):
+                 city_state_defaults="hid", post_mods="auto", mod_list=None, players_path=None, game_modes=None):
         self.lenient = lenient
         # post-mapgen gameplay scripts (postpass.py); players may point into a capture dir
         from postpass import PostPass
@@ -237,10 +249,16 @@ class Session:
         # data profile of the gameplay DB (recorded in meta.json; the report marks "vanilla" maps as experimental):
         # "hid" = written by a game with Harmony in Diversity (HD_ tables), else "vanilla"
         self.data_profile = "hid" if any(t.startswith("HD_") for t in self.gi._tables) else "vanilla"
+        # game modes (gamemodes.py): the in-memory DB is made to hold exactly the requested map-
+        # affecting modes (default: none), whatever the cache DB's last game had; HD supports none
+        import gamemodes
+        self.game_modes_report = gamemodes.apply(self.gi, game_modes, self.data_profile,
+                                                 env.current().get("game_dir"))
+        self.game_modes = list(self.game_modes_report["effective"])
         maps = self.gi.rows("Maps")
         row = next(r for r in maps if r["MapSizeType"] == size)
         self.map_size_index = row["Index"]
-        self.world = World(row["GridWidth"], row["GridHeight"], wrap_x=True, wrap_y=False, gameinfo=self.gi)
+        self.world = World(row["GridWidth"], row["GridHeight"], wrap_x=script_wrap_x(self.script_path), wrap_y=False, gameinfo=self.gi)
         self.world.map_size = self.map_size_index
         self.world.continent_objects = set()
         self.rng = RngSet(map_seed, game_seed, game_predraws)
@@ -709,7 +727,10 @@ class Session:
         result = {"stage": "load", "error": None}
         try:
             self.L.run_file(self.script_path)
-            # (GetMapInitData, if defined, runs before the map-RNG reseed in the game: not called here)
+            # GetMapInitData, if defined, runs before the map-RNG reseed in the game. Its map size is the Maps row's.
+            self.L.run(b"if GetMapInitData then local d = GetMapInitData(Map.GetMapSize()); "
+                       b"if d and d.WrapX ~= nil and d.WrapX ~= Map.IsWrapX() then "
+                       b"error('GetMapInitData: WrapX is not what script_wrap_x read') end end", name="@initdata")
             self.rng.map.seed = self.map_seed & 0xFFFFFFFF      # reseed right before GenerateMap
             del self.rng.trace[:]
             result["stage"] = "GenerateMap"
@@ -803,11 +824,13 @@ class Session:
         }
         meta = {
             "script": self.script_spec, "script_path": self.script_path, "width": w.W, "height": w.H,
+            **({} if w.wrap_x else {"wrap_x": False}),      # absent = wraps, as every map before 0.5.0
             "map_size_index": self.map_size_index, "map_seed": self.map_seed, "game_seed": self.game_seed,
             "database": gi.path, "ruleset": gi.ruleset, "data_profile": self.data_profile,
             "databases": {"gameplay": env.db_info(gi.path), "configuration": env.db_info(_config_db())},
             "locations": env.current().describe(), "map_cfg": self.map_cfg, "map_cfg_source": self.map_cfg_source,
             "map_options": self.map_options,
+            "game_modes": self.game_modes, "game_modes_report": self.game_modes_report,
             "game_cfg": self.game_cfg, "cfg_reads": self.cfg_reads,
             "lenient_mode": self.lenient, "result": result, "rng_draws": len(self.rng.trace),
             "map_rng_calls": self.rng.map.calls, "game_rng_calls": self.rng.game.calls,
@@ -878,6 +901,9 @@ def main():
     ap.add_argument("--map-options", default=None,
                     help="advanced-setup map options, MapConfiguration id=value list, e.g. "
                          "\"sea_level=3,resources=3\" (default: the game's defaults for the script; NOTES section 19)")
+    ap.add_argument("--game-modes", default=None,
+                    help="map-affecting game modes, comma list of gamemodes.py keys (apocalypse, secret_societies; "
+                         "vanilla profile only); default: none, whatever the cache DB's last game had (NOTES section 22)")
     ap.add_argument("--mod-list", default=None,
                     help="enabled mods for --post-mods auto: capture dir, capture.json, Modding.log, JSON list "
                          "or comma list of ids (default: the capture dir of --players, else mods on disk)")
@@ -890,9 +916,15 @@ def main():
         map_cfg = mapopts.parse_map_options(a.map_options) or None
     except mapopts.OptionError as e:
         ap.error(str(e))
-    s = Session(a.script, a.size, a.seed, a.game_seed, a.ruleset, map_cfg=map_cfg, lenient=a.lenient,
-                players=Setup.load(a.players), start_era=a.start_era, game_predraws=a.game_predraws,
-                city_state_defaults=a.city_state_defaults, post_mods=a.post_mods, mod_list=a.mod_list, players_path=a.players)
+    import gamemodes
+    try:
+        modes = gamemodes.parse(a.game_modes)
+        s = Session(a.script, a.size, a.seed, a.game_seed, a.ruleset, map_cfg=map_cfg, lenient=a.lenient,
+                    players=Setup.load(a.players), start_era=a.start_era, game_predraws=a.game_predraws,
+                    city_state_defaults=a.city_state_defaults, post_mods=a.post_mods, mod_list=a.mod_list,
+                    players_path=a.players, game_modes=modes)
+    except gamemodes.ModeError as e:
+        ap.error(str(e))
     res = s.run()
     t0 = time.time()
     s.save(a.out, res, lite=a.lite)

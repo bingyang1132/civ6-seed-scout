@@ -161,3 +161,6 @@ table.rows .errlink { text-decoration: underline dotted; cursor: pointer; }
 .dlgbox { background: #fff; width: min(1000px, 94vw); max-height: 84vh; display: flex; flex-direction: column; border-radius: 6px; overflow: hidden; box-shadow: 0 4px 18px rgba(0,0,0,.3); }
 .dlgbox .ovbar button#errdlg-diag, .dlgbox .ovbar button#errdlg-close { margin-left: 0; }
 .dlgbox pre.out { margin: 0; max-height: none; flex: 1; overflow: auto; border: 0; }
+.cfgbox { margin: 8px 0; font-size: 15px; } .cfgbox summary { cursor: pointer; }
+.cfgbox select { width: 100%; max-width: 760px; margin-top: 6px; } .cfgbox p { margin: 4px 0; }
+.cfgout { border-left: 4px solid #cbbf9f; background: #fffdf8; padding: 6px 10px; margin: 6px 0; } .cfgout ul { margin: 2px 0 6px; padding-left: 22px; }

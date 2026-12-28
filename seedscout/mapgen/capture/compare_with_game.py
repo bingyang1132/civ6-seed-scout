@@ -140,11 +140,18 @@ def load_game_side(path):
 _GI = None
 
 
-def _gameinfo():
+def _gameinfo(meta):
+    """Names of the run's own indexes: the database it was made with (if still there), with the run's game modes put in
+    (secret_societies adds RESOURCE_LEY_LINE, which a database of a game without the mode does not have)."""
     global _GI
     if _GI is None:
         from gameinfo import GameInfoDB
-        _GI = GameInfoDB()
+        db = meta.get("database")
+        _GI = GameInfoDB(cache=db) if db and os.path.isfile(db) else GameInfoDB()
+        if "game_modes" in meta:
+            import env
+            import gamemodes
+            gamemodes.apply(_GI, meta["game_modes"], meta.get("data_profile"), env.current().get("game_dir"))
     return _GI
 
 
@@ -161,7 +168,7 @@ def compare(game, run):
     cfg, ggi, gp, other, extra = game["cfg"], game["gi"], game["plots"], game["other"], game["extra"]
     meta = json.load(open(os.path.join(run, "meta.json"), encoding="utf-8"))
     g = np.load(os.path.join(run, "grid.npz"))
-    gi = _gameinfo()
+    gi = _gameinfo(meta)
     W, H = meta["width"], meta["height"]
     n = W * H
     hdr = {"meta": meta, "W": W, "H": H, "notes": []}

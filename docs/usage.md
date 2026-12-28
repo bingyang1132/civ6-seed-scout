@@ -23,22 +23,24 @@
 
 ## 3. 刷图要求
 
+- **从游戏配置导入**（页面顶部）：读取“文档\My Games\Sid Meier's Civilization VI\Saves”里你在游戏设置页保存的配置（.Civ6Cfg，单人、多人、热座，含自动保存的），填好下面的地图设置；也可以用“选择文件”打开别处的配置。勾选“带上种子”会把那一局的种子填进“指定列表”。没有带入的设置会逐条列出；模组和现在启用的不同时只提醒，刷图按现在启用的模组算。
 - **地图脚本**：千河（Rivers）、大草原（Great_Steppe）排在最前，也可以选其它脚本。
 - **尺寸**：文明数和城邦数按尺寸给默认值（与游戏设置界面一致），可以改。
 - **我的领袖**：可搜索；留空 = 随机。刷图时其余 AI 和城邦按游戏种子算出真实的随机结果。
 - **种子**：随机 N 对 / 固定地图种子 + N 个游戏种子（地形相同，AI、城邦、出生点不同）/ 指定列表。
 - **并行数**：巨大地图每个进程峰值约 1 GB 内存。
 - **关键城邦**（可选）：选上的城邦刷出的每张图都一定有。缺任何一个的种子在生成地图之前就丢掉，页面上显示命中率和每张图大约多花的时间；自己填的种子缺关键城邦时不生成，结果表里显示“跳过”并写明缺哪个。条件里“只算关键城邦”也指这份名单。
+- **游戏模式**（只在原版模式下显示）：天启模式（末日）、秘密结社模式会改变地图，勾选后整批图按这个模式生成，开局时在游戏里勾选同样的模式；默认按上一局游戏的设置勾选。其他模式不影响地图，不用选。和而不同模式不支持游戏模式。
 - **筛选条件和评分权重**：见 [filters.md](filters.md)。可以存为命名预设。
 - **模组设置**（“设置”页签下）：会在地图生成之后改地图的模组（Sukritact's Oceans、BD - Wetlands）：自动（按游戏里当前启用的模组）/
   全部关闭 / 逐个指定。
 
 ## 4. 运行与结果
 
-开始、停止、继续；显示完成数、张/分钟、预计剩余时间。结果表可以按列排序，种子旁的“复制”按钮复制“地图种子 游戏种子”。
+开始、停止、继续；显示完成数、张/分钟、预计剩余时间。结果表可以按列排序，种子旁的“复制”按钮复制“游戏种子 地图种子”。
 点一行打开这张图的详细报告（出生点 9 环逐格表、全部文明和城邦、全图）。历史批次可以在下拉框里重新打开。
 
-**拿去开局**：高级设置里填“地图种子”和“游戏种子”；领袖、文明数、城邦数、排除的城邦、模组组合都要和刷图时一致，
+**拿去开局**：高级设置里填“游戏种子”和“地图种子”；领袖、文明数、城邦数、排除的城邦、模组组合都要和刷图时一致，
 其它设置用默认值（难度和速度不影响地图）。
 
 ## 5. 收藏
@@ -66,6 +68,6 @@ python seedscout\mapgen\scout\scout.py report <输出目录>
 **English summary.** Start `SeedScout.exe`; the app listens on 127.0.0.1 only. The environment page detects the
 game, Mods, Workshop folders and the game's cache databases (they reflect the mod set of the last game you
 started). Set map script, size, your leader (empty = random), seed mode, workers, filters and the post-mapgen
-mod adaptations, then run. Results can be sorted, copied (map seed + game seed) and opened as a detailed
+mod adaptations, then run. Results can be sorted, copied (game seed + map seed) and opened as a detailed
 report. To play a result, enter both seeds in Advanced Setup with the same leader, player counts, excluded
 city-states and mod set. State lives in `%APPDATA%\AutoCivRoller\`.

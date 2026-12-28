@@ -7,7 +7,7 @@ launch: run this before relaunching the game).  Default output: mapgen\\capture\
 
 Every block (gameplay "G...", UI "U..." and load digest "L...") is checked (sequence numbers, END line count, Adler-32 checksum).
 Complete blocks are grouped by session id (map seed + game seed) and written to
-    captures\\<script>_<size>_m<mapseed>_g<gameseed>\\
+    captures\\<script>_<size>_m<mapseed>_g<gameseed>[_gm-<modes>]\\
         raw.log         the physical MAPDUMP lines of the chosen blocks
         capture.json    parsed data (gameplay block: map, players, config; ui block: mods, version, parameters)
         players.json    input for  session.py --players
@@ -16,6 +16,9 @@ Complete blocks are grouped by session id (map seed + game seed) and written to
         <name>.scoutmap.json  map in the scout tool's format (mapgen/scout/mapsource.py)
         logs\\          (only when reading the live Lua.log) GameCoreAppConfig.log, RandCalls.csv, GameCore.log,
                         net_message_debug.log, Modding.log, Lua.log, and for the newest session the turn-1 autosave
+The "_gm-<modes>" suffix (e.g. "_gm-apoc") is added only for a vanilla game (HD not enabled) with game modes on, so
+games with the same seeds but different modes get their own folders; meta.game_modes lists the map-affecting modes
+(mapgen/gamemodes.py keys; session_cmd.txt passes them as --game-modes), meta.game_modes_all every enabled mode.
 meta.load_vs_dump in capture.json: what changed between the load-time digest and the main gameplay dump.
 A session that is already collected (same block ids, or a complete earlier load of the same game) is skipped.
 Exit code: 0 if at least one complete session was found or everything was already collected, 1 otherwise.
@@ -319,6 +322,10 @@ def collect(log, out_dir, force=False, quiet=False, copy_logs=True, accept_corru
         sname = os.path.splitext(os.path.basename(str(script or "unknown").replace("\\", "/")))[0]
         size = str((gp.get("grid") or {}).get("map_size_type") or "unknown").replace("MAPSIZE_", "").lower()
         name = f"{sname}_{size}_m{hdr['map_seed']}_g{hdr['game_seed']}"
+        hid_on = hid_enabled(gp, u["parsed"] if u else None)
+        gm_map, gm_all, gm_other = game_modes_of(gp, u["parsed"] if u else None)
+        if not hid_on and gm_all:        # vanilla game with modes: own folder (same seeds, other modes = other map)
+            name += "_gm-" + "-".join(GAME_MODE_SHORT[k] for k in gm_all)
         dst = os.path.join(out_dir, name)
         used = [b for b in (mapsrc, u, ld) if b is not None]
         used_ids = sorted({b["blk"] for b in used})
@@ -340,7 +347,7 @@ def collect(log, out_dir, force=False, quiet=False, copy_logs=True, accept_corru
         players["source"] = f"{os.path.abspath(log) if isinstance(log, str) else 'lines'} blocks {used_ids}"
         derived = derive(gp)
         meta = {"sid": sid, "name": name, "map_seed": hdr["map_seed"], "game_seed": hdr["game_seed"],
-                "script": script, "script_spec": script_spec(script, hid_enabled(gp, u["parsed"] if u else None)),
+                "script": script, "script_spec": script_spec(script, hid_on),
                 "map_size_type": (gp.get("grid") or {}).get("map_size_type"), "grid": gp.get("grid"),
                 "turn": hdr.get("turn"), "start_turn": hdr.get("start_turn"), "when": hdr.get("when"),
                 "map_source_ctx": mapsrc["ctx"], "blocks_used": used_ids,
@@ -359,9 +366,15 @@ def collect(log, out_dir, force=False, quiet=False, copy_logs=True, accept_corru
         # command of an all-default capture is unchanged
         mo = map_options_of(gp)
         meta["map_options"] = mo
+        # game modes: only the map-affecting ones of a vanilla game go on the command line (HD supports none; its
+        # own modes such as GAMEMODE_MILITARY are recorded in game_modes_other), so commands without them are unchanged
+        meta["game_modes"] = gm_map if not hid_on else []
+        meta["game_modes_all"] = gm_all
+        meta["game_modes_other"] = gm_other
         cmd = (f"python session.py --script {meta['script_spec']} --size {meta['map_size_type']} "
                f"--seed {meta['map_seed']} --game-seed {meta['game_seed']} --players {os.path.join(dst, 'players.json')} "
-               + (f"--map-options {format_map_options(mo)} " if mo else "") +
+               + (f"--map-options {format_map_options(mo)} " if mo else "")
+               + (f"--game-modes {','.join(meta['game_modes'])} " if meta["game_modes"] else "") +
                f"--out out\\cap_{name}")
         with open(os.path.join(dst, "session_cmd.txt"), "w", encoding="utf-8") as f:
             f.write(cmd + "\n")
@@ -411,6 +424,44 @@ def map_options_of(gp):
     return out
 
 
+# Game modes (config id, mapgen/gamemodes.py key, changes the map, short folder tag), registry order; kept here so
+# collect.py stays standalone (tests/test_gamemodes.py checks it against the registry)
+GAME_MODES = (("GAMEMODE_APOCALYPSE", "apocalypse", True, "apoc"),
+              ("GAMEMODE_SECRETSOCIETIES", "secret_societies", True, "ss"),
+              ("GAMEMODE_MONOPOLIES", "monopolies", False, "mono"),
+              ("GAMEMODE_HEROES", "heroes", False, "hero"),
+              ("GAMEMODE_BARBARIAN_CLANS", "barbarian_clans", False, "clans"),
+              ("GAMEMODE_DRAMATICAGES", "dramatic_ages", False, "ages"),
+              ("GAMEMODE_TOWERDEFENSE", "zombies", False, "zomb"),
+              ("GAMEMODE_TREE_RANDOMIZER", "tech_civic_shuffle", False, "shuf"))
+GAME_MODE_SHORT = {k: t for _, k, _, t in GAME_MODES}
+
+
+def game_modes_of(gp, ui):
+    """-> (map-affecting mode keys, all known enabled mode keys, other enabled GAMEMODE_ ids), from the UI block's
+    game parameters ("Game.GAMEMODE_X": true) or, without a UI block, the gameplay block's
+    GAMECFG.GAMEMODES_ENABLED_NAMES (LOC_GAMEMODE_X_NAME keys)."""
+    on = set()
+    params = (ui or {}).get("params") or {}
+    if any(str(k).startswith("Game.GAMEMODE_") for k in params):
+        for k, e in params.items():
+            if str(k).startswith("Game.GAMEMODE_") and isinstance(e, dict) and e.get("value") is True:
+                on.add(str(k)[5:])
+    else:
+        e = (gp.get("kv") or {}).get("GAMECFG.GAMEMODES_ENABLED_NAMES") or {}
+        try:
+            names = json.loads(e["value"]) if isinstance(e.get("value"), str) else []
+        except ValueError:
+            names = []
+        for d in names if isinstance(names, list) else []:
+            for tag in (d if isinstance(d, dict) else {}):
+                if str(tag).startswith("LOC_GAMEMODE_") and str(tag).endswith("_NAME"):
+                    on.add(str(tag)[4:-5])
+    known = [(cid, k, aff) for cid, k, aff, _ in GAME_MODES if cid in on]
+    return ([k for _, k, aff in known if aff], [k for _, k, _ in known],
+            sorted(on - {cid for cid, _, _ in known}))
+
+
 def format_map_options(mo):
     return ",".join("%s=%d" % (k, mo[k]) for k in sorted(mo))
 
@@ -422,6 +473,9 @@ def summary_text(cap, players):
          f"dumped at {m['when']} from {m['map_source_ctx']}",
          f"blocks used {m['blocks_used']}  seen {[(b['blk'], b['ctx'], b['status']) for b in m['blocks_seen']]}",
          "map options (non-default): " + (format_map_options(m["map_options"]) if m.get("map_options") else "none"),
+         "game modes: " + (", ".join(m.get("game_modes_all") or []) or "none")
+         + (f" (map-affecting, passed to session.py: {', '.join(m['game_modes'])})" if m.get("game_modes") else "")
+         + (f"; other: {', '.join(m['game_modes_other'])}" if m.get("game_modes_other") else ""),
          "load digest vs dump: " + _lvd_text(m.get("load_vs_dump")),
          f"majors {len(players['majors'])}  minors {len(players['minors'])}  barbarians {players['barbarians']}",
          f"fertility available: {g.get('fert_available')}   natural wonders: {len(d['natural_wonders'])}   "

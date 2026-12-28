@@ -133,11 +133,13 @@ def size_type(s):
     return SIZES.get(s.lower(), s.upper() if s.upper().startswith("MAPSIZE_") else s)
 
 
-def game_key(script, size, human, m, g, map_options=None):
+def game_key(script, size, human, m, g, map_options=None, game_modes=None):
     k = f"{script}|{size}|{human or 'RANDOM'}|{int(m) & MASK}|{int(g) & MASK}"
     if map_options:          # non-default advanced-setup options only: keys of default runs are unchanged
         import mapopts
         k += "|" + mapopts.format_map_options(map_options)
+    if game_modes:           # map-affecting game modes (gamemodes.py) only when some are on
+        k += "|modes=" + ",".join(game_modes)
     return k
 
 
@@ -185,6 +187,8 @@ def work(job):
     row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
     if job.get("map_options"):
         row["map_options"] = dict(job["map_options"])
+    if job.get("game_modes"):
+        row["game_modes"] = list(job["game_modes"])
     import session
     import analyze as A
     import filters
@@ -195,6 +199,8 @@ def work(job):
         kwargs["mod_list"] = job["mod_list"]
     if job.get("map_options"):
         kwargs["map_cfg"] = dict(job["map_options"])
+    if job.get("game_modes"):
+        kwargs["game_modes"] = list(job["game_modes"])
     s = session.Session(job["script"], job["size"], job["map_seed"], job["game_seed"], **kwargs)
     res = s.run()
     t1 = time.time()
@@ -374,16 +380,18 @@ def make_pairs(a, rng):
 
 def iter_jobs(a, rng, G, done, gate=None, scan=None, counts=None, retry_errors=False):
     """Job dicts to generate and finished rows (dicts with "status": skipped / error) in seed order, lazily.
-    G: script, size, human, map_options, nmaj, ncs, excl, data, lv, ocean, resolve, db, job (fields copied into
-    every job). gate / scan: keycs.KeyFilter / keycs.ScanLog when every game must contain the key city states.
+    G: script, size, human, map_options, game_modes (optional), nmaj, ncs, excl, data, lv, ocean, resolve, db, job
+    (fields copied into every job). gate / scan: keycs.KeyFilter / keycs.ScanLog when every game must contain the
+    key city states.
     counts (list of 3, updated): pairs seen, already done."""
     counts = counts if counts is not None else [0, 0, 0]
     zh = _zh_names() if gate is not None else None
     keys = gate.keys if gate is not None else []
     script, size, human, map_options = G["script"], G["size"], G["human"], G["map_options"]
+    game_modes = G.get("game_modes") or []
     seen = set()
     for m, g, checked in iter_pairs(a, rng, gate, scan.stats if scan else None):
-        key = game_key(script, size, human, m, g, map_options)
+        key = game_key(script, size, human, m, g, map_options, game_modes)
         if key in seen:
             continue
         seen.add(key)
@@ -408,6 +416,8 @@ def iter_jobs(a, rng, G, done, gate=None, scan=None, counts=None, retry_errors=F
                 "game_seed": s32(g), "name": map_name(script, size, m, g)}
         if map_options:
             base["map_options"] = dict(map_options)
+        if game_modes:
+            base["game_modes"] = list(game_modes)
         if miss:
             yield dict(base, status="skipped", db=G["db"], skip_reason="缺少关键城邦：" + "、".join(zh(k) for k in miss),
                        missing_key_city_states=miss)
@@ -485,6 +495,8 @@ def run_job(job, timeout):
     row = {k: job[k] for k in ("key", "script", "size", "human", "map_seed", "game_seed", "name")}
     if job.get("map_options"):
         row["map_options"] = dict(job["map_options"])
+    if job.get("game_modes"):
+        row["game_modes"] = list(job["game_modes"])
     row.update(status="error", error=err, total_s=round(time.time() - t0, 2), db=job.get("db"))
     return row
 
@@ -524,6 +536,7 @@ def report_top(rows, n, spec, keys, player):
     sys.path.insert(0, SCOUT)
     import analyze as A
     import filters
+    import gamemodes
     import mapsource
     import report_html
     best = [r for r in sorted(rows, key=lambda r: -(r.get("score") or 0))
@@ -534,7 +547,9 @@ def report_top(rows, n, spec, keys, player):
         ctx = A.Context(md)
         a = A.analyze(ctx, player, keys)
         ev = filters.evaluate(a, spec)
-        p = report_html.write_report(ctx, a, r["dir"], filter_result=ev)
+        gm = list(r.get("game_modes") or [])
+        p = report_html.write_report(ctx, a, r["dir"], filter_result=ev,
+                                     game_modes_text=gamemodes.describe(gm) if gm else "")
         print(f"report: map {r['map_seed']} game {r['game_seed']} score {r.get('score')} -> {p}")
 
 
@@ -556,6 +571,17 @@ def _prepare_dbs(env, a):
     out["gameplay_db"], out["config_db"] = env.db_info(e.get("gameplay_db")), env.db_info(e.get("config_db"))
     out["db"] = (out["gameplay_db"]["sha256"][:8] + out["config_db"]["sha256"][:8])
     return out
+
+
+def _is_hd_db(gameplay_db):
+    """True when the gameplay DB is HD's (any HD_ table), as session.Session decides its data profile."""
+    import env
+    c = env.connect_ro(gameplay_db)
+    try:
+        return c.execute("select 1 from sqlite_master where type='table' and name like 'HD\\_%' escape '\\' "
+                         "limit 1").fetchone() is not None
+    finally:
+        c.close()
 
 
 def _write_roll_env(out_dir, d):
@@ -625,6 +651,9 @@ def main():
     ap.add_argument("--map-options", default=None,
                     help='advanced-setup map options passed to every map, e.g. "sea_level=3,resources=3" '
                          "(session.py --map-options; default: the game's defaults)")
+    ap.add_argument("--game-modes", default=None,
+                    help="map-affecting game modes for every map, e.g. \"apocalypse,secret_societies\" (session.py "
+                         "--game-modes; vanilla profile only; default: none, whatever the cache DB's last game had)")
     ap.add_argument("--leader-values", default=None,
                     help="LEADER_VALUES source (default: setup/leader_values.auto: latest game log, else derived)")
     ap.add_argument("--no-snapshot", action="store_true",
@@ -651,6 +680,11 @@ def main():
         map_options = mapopts.parse_map_options(a.map_options)
     except mapopts.OptionError as e:
         ap.error(str(e))
+    import gamemodes
+    try:
+        game_modes = gamemodes.parse(a.game_modes)
+    except gamemodes.ModeError as e:
+        ap.error(str(e))
     spec = filters.load_spec(None if a.filter in (None, "", "none") else a.filter)
     player = a.player if a.player is not None else spec.get("player", 0)
     if a.key is not None:
@@ -669,6 +703,13 @@ def main():
         script, size = script_spec(a.script), size_type(a.size)
         human = a.human if a.human and a.human.upper() != "RANDOM" else None
         db_env = _prepare_dbs(env, a)
+        if game_modes:       # refuse before any work when a mode cannot be built here (no DLC data) or is not offered
+            gdb = env.current().get("gameplay_db")
+            prof = "hid" if _is_hd_db(gdb) else "vanilla"
+            bad = gamemodes.problems(game_modes, gdb, env.current().get("game_dir"), prof)
+            if bad:
+                raise SystemExit("；".join(bad))
+        db_env["game_modes"] = game_modes
         import leader_values
         data = RP.Data(RP.default_gameplay_db())
         lv, lv_info = leader_values.auto(RP.default_gameplay_db(), a.leader_values)
@@ -701,11 +742,12 @@ def main():
             print("key city states required: %s; %d of %d city states per game, hit rate %.3g, cap %d seeds in a "
                   "row without a hit" % (",".join(keys), est["take"], est["pool"], est["p"], gate.cap), flush=True)
         n_req = [0, 0, 0]          # pairs seen, already done, submitted
-        G = dict(script=script, size=size, human=human, map_options=map_options, nmaj=nmaj, ncs=ncs, excl=excl,
+        G = dict(script=script, size=size, human=human, map_options=map_options, game_modes=game_modes, nmaj=nmaj,
+                 ncs=ncs, excl=excl,
                  data=data, lv=lv, ocean=ocean, resolve=RP.resolve, db=db_env["db"],
                  job=dict(spec=spec, keys=keys, player=player, out=os.path.abspath(a.out), keep_all=a.keep_all,
                           post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"], map_options=map_options,
-                          _environ=environ))
+                          game_modes=game_modes, _environ=environ))
 
         def jobs_iter():
             return iter_jobs(a, rng, G, done, gate, scan, n_req, a.retry_errors)
@@ -746,7 +788,8 @@ def main():
         print(f"{planned if planned is not None else 'listed'} games requested, to generate on {a.workers} workers "
               f"(games already in {res_path} are not generated again); "
               f"{nmaj} majors + {ncs} city-states, human {human or 'RANDOM'}, filter {a.filter}"
-              + (f", map options {mapopts.format_map_options(map_options)}" if map_options else ""), flush=True)
+              + (f", map options {mapopts.format_map_options(map_options)}" if map_options else "")
+              + (f", game modes {','.join(game_modes)}" if game_modes else ""), flush=True)
         # jobs are submitted while the seeds are being found (the key city-state scan never holds back the
         # workers); finished rows are recorded by this thread as they arrive
         q = queue.Queue()

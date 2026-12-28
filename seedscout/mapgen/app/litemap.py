@@ -69,4 +69,4 @@ def load_lite_dir(path, db=None, mapsource=None):
             "map_size_index": meta.get("map_size_index"), "ruleset": meta.get("ruleset"), "database": db,
             "source": path, "kind": "session-lite", "map_cfg": meta.get("map_cfg"), "result": meta.get("result"),
             "map_size": None}
-    return mapsource.MapData(W, H, wrap_x=True, info=info, players=players, **kw)
+    return mapsource.MapData(W, H, wrap_x=meta.get("wrap_x", True), info=info, players=players, **kw)

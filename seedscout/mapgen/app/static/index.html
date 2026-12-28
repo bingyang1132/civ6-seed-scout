@@ -50,6 +50,14 @@
   <div class="presets">预设：<select id="preset-sel"><option value="">（选择预设）</option></select>
     <button id="preset-load">载入</button> <input id="preset-name" placeholder="预设名称" maxlength="60">
     <button id="preset-save">保存为预设</button> <button id="preset-del">删除</button> <span id="preset-msg"></span></div>
+  <details id="cfg-box" class="cfgbox"><summary><b>从游戏配置导入</b> <span class="muted">读取你在游戏设置页保存的配置，填好下面的地图设置</span></summary>
+    <select id="cfg-sel" size="6"></select>
+    <div class="rtool"><button id="cfg-load" class="primary" type="button">导入</button>
+      <label><input type="checkbox" id="cfg-seeds" autocomplete="off"> 带上种子</label>
+      <button id="cfg-pick" type="button">选择文件…</button><input id="cfg-file" type="file" accept=".Civ6Cfg" class="hidden">
+      <button id="cfg-refresh" type="button">刷新列表</button> <span id="cfg-msg"></span></div>
+    <p class="muted">只读取，不会改动游戏的文件。筛选条件和关键城邦保持不变。</p>
+    <div id="cfg-out"></div></details>
   <div class="grid">
     <div class="card">
       <h3>地图</h3>
@@ -66,6 +74,9 @@
           “随机”由地图脚本按地图种子决定，离线结果与游戏相同的前提和其他设置一样。</p>
         <table class="form" id="r-opts"></table>
         <p><button id="r-opts-reset" type="button">全部恢复默认</button></p></details>
+      <div id="r-modes-box" class="optsbox hidden"><b>游戏模式</b> <span id="r-modes-sum" class="muted"></span>
+        <p class="muted">只列会改变地图的模式（原版专用；和而不同模式不支持）。默认按上一局游戏的设置勾选；开局时在游戏设置里勾选同样的模式。</p>
+        <div id="r-modes"></div><div id="r-modes-other" class="muted"></div></div>
     </div>
     <div class="card">
       <h3>种子</h3>
@@ -76,7 +87,7 @@
           <label><input type="radio" name="seedmode" value="list"> 指定列表</label></td></tr>
         <tr class="sm sm-random sm-fixed_map"><th>张数 N</th><td><input id="r-count" type="number" min="1" max="100000" value="20"></td></tr>
         <tr class="sm sm-fixed_map"><th>地图种子</th><td><input id="r-mapseed" type="number"></td></tr>
-        <tr class="sm sm-list"><th>种子列表</th><td><textarea id="r-pairs" rows="5" placeholder="每行：地图种子 游戏种子"></textarea></td></tr>
+        <tr class="sm sm-list"><th>种子列表</th><td><textarea id="r-pairs" rows="5" placeholder="每行：游戏种子 地图种子"></textarea><br><span class="muted">顺序和游戏设置页一样：先游戏种子，后地图种子。</span></td></tr>
         <tr><th>并行数</th><td><input id="r-workers" type="number" min="1"> <span class="muted" id="r-cpu"></span></td></tr>
       </table>
     </div>
@@ -137,9 +148,9 @@
     原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、种子、模组适配）重新生成同一张图。</p>
   <div class="card sharebox">
     <h3>分享码</h3>
-    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
-      <b>前提：对方的模组组合（和而不同版本、其他模组）和游戏版本要和你相同</b>，否则地图会不一样；分享码里带有玩法数据库指纹，不同时导入会提醒。</p>
-    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… 或 SS2:…），可以一行一个"></textarea><br>
+    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入；带游戏模式的原版图是 <code>SS3:</code>，0.4.3 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
+      <b>前提：对方的模组组合（和而不同版本、其他模组）和游戏版本要和你相同</b>，否则地图会不一样；分享码里带有地图指纹，和你的不同时，导入会提醒是地图脚本不同还是游戏数据不同。</p>
+    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… / SS2:… / SS3:…），可以一行一个"></textarea><br>
     <button id="fav-code-import" class="primary">导入分享码</button>
   </div>
   <p>搜索：<input id="fav-q" placeholder="备注、标签、领袖、种子…" autocomplete="off">
@@ -164,7 +175,7 @@
   <h2>关于</h2>
   <div class="card about">
     <p><b class="aname">Civ6 Seed Scout 刷图器</b> <span id="about-ver" class="muted"></span></p>
-    <p>在游戏外离线生成文明6的地图，按你的条件筛选出生点，给出可以直接填进“高级设置”的地图种子和游戏种子。主要为“和而不同”模组的千河、大草原地图开发和验证；没有启用和而不同时按原版风云变幻刷图（试验性，还没有和实机逐格对比过）。</p>
+    <p>在游戏外离线生成文明6的地图，按你的条件筛选出生点，给出可以直接填进“高级设置”的游戏种子和地图种子。主要为“和而不同”模组的千河、大草原地图开发和验证；没有启用和而不同时按原版风云变幻刷图（试验性，还没有和实机逐格对比过）。</p>
     <table class="form" id="about-links"></table>
     <p class="muted">本工具不修改游戏文件，只在本机 127.0.0.1 上运行，不联网。生成结果取决于你当前启用的模组组合和游戏版本。
       非官方工具，与 Firaxis Games、2K 无关。</p>

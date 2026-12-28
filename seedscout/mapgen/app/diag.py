@@ -91,9 +91,10 @@ def run_report(version, engine_name, poll, meta, env, failure=None, log_text="",
             "，地图种子 %s" % sd.get("map_seed") if sd.get("mode") == "fixed_map" else "")
     elif sd.get("mode") == "list":
         seeds = "list × %d" % len(sd.get("pairs") or [])
-    L.append("设置：脚本 %s · 尺寸 %s · 文明 %s · 城邦 %s · 领袖 %s · 并行 %s · 数据模式 %s · 高级设置 %s · 模组适配 %s · 种子 %s"
+    L.append("设置：脚本 %s · 尺寸 %s · 文明 %s · 城邦 %s · 领袖 %s · 并行 %s · 数据模式 %s · 高级设置 %s · 游戏模式 %s · 模组适配 %s · 种子 %s"
              % (sp.get("script"), sp.get("size"), sp.get("majors"), sp.get("city_states"), sp.get("human") or "随机",
                 sp.get("workers"), sp.get("profile") or "hid", sp.get("map_options_text") or "默认",
+                sp.get("game_modes_text") or "无",
                 sp.get("post_mods") or "auto", seeds))
     L.append("进度：完成 %s/%s · 通过 %s · 跳过 %s · 出错 %s" % (
         prog.get("done"), prog.get("total"), prog.get("passed"), prog.get("skipped"), prog.get("errors")))

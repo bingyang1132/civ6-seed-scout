@@ -5,7 +5,7 @@
 ## 中文
 
 **刷图器**在你自己的电脑上离线复现《文明6》的开局地图生成（地图脚本 + 随机文明和城邦），按你设定的条件
-批量筛选种子，在浏览器里显示结果。输出是“地图种子 + 游戏种子”，在游戏的高级设置里填入即可开出同一张图。
+批量筛选种子，在浏览器里显示结果。输出是“游戏种子 + 地图种子”，在游戏的高级设置里填入即可开出同一张图。
 
 它不包含任何游戏文件：运行时直接读取你电脑上已安装的游戏、模组和游戏缓存数据库。
 
@@ -14,7 +14,10 @@
 ### 能做什么
 
 - 批量刷图：选地图脚本（千河 Rivers、大草原 Great_Steppe 等）、尺寸、你的领袖、种子范围、并行数。
+- 从游戏配置导入：读取你在游戏设置页保存的配置，自动填好地图、尺寸、领袖等设置，可以选择带上种子。
 - 地图高级设置：世界纪元、温度、降雨量、海平面、资源、启动位置，按地图脚本提供，与游戏“高级设置”一致（非默认设置的图尚未与实机对比）。
+- 游戏模式（原版环境）：天启、秘密结社会改变地图，勾选后按这个模式生成。
+- 地图指纹：判断两台电脑、两个和而不同版本刷出的图会不会一样。
 - 关键城邦一定出现：选上的城邦刷出的每张图都一定有，拿到种子按默认设置开局即可，不用在游戏里设城邦。
 - 筛选和打分：出生点附近的关键城邦、异大陆、海洋、淡水、河流、自然奇观、战略资源、山脉格、
   和而不同（Harmony in Diversity）的行业资源等，见 [docs/filters.md](docs/filters.md)。
@@ -27,7 +30,7 @@
 - Windows 10 (1903 或更新) / Windows 11，64 位。
 - Steam 版《文明6》**1.0.12.74**，并安装 **风云变幻（Gathering Storm）**。其它版本会被构建校验拒绝。
 - 用你要刷图的模组组合**至少开过一局游戏**（游戏才会写出缓存数据库）。刷图器会保存一份和而不同局的数据；之后游戏停在主菜单、缓存被原版数据覆盖时，自动使用保存的那份。
-- **原版环境（试验性）**：没有安装或没有启用和而不同时，自动切到原版模式，使用游戏自带的地图脚本。原版模式还没有与实机逐格对比过，结果可能与游戏里不一致；需要先在不启用和而不同的情况下用风云变幻规则开过一局。
+- **原版环境（试验性）**：没有安装或没有启用和而不同时，自动切到原版模式，使用游戏自带的地图脚本。原版模式与实机逐格对比过 2 局（大陆、小），完全一致；其他地图和尺寸还没有与实机对比过。需要先在不启用和而不同的情况下用风云变幻规则开过一局。
 - 支持的地图生成后改图模组：Sukritact's Oceans、BD - Wetlands。
 - 含库佩（海上出生）的局照常生成；你自己选库佩时，在有大洋的地图上出生在海里，按出生点筛选意义不大。
 
@@ -52,7 +55,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.4.5       # 打包 dist\Civ6SeedScout-0.4.5-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.5.0       # 打包 dist\Civ6SeedScout-0.5.0-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`
@@ -73,7 +76,7 @@ MIT，见 [LICENSE](LICENSE)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD
 
 **Civ6 Seed Scout** reproduces Civilization VI map generation (map script + random civilizations and
 city-states) offline on your own PC, filters seeds in bulk by your criteria and shows the results in your
-browser. The result is a *map seed + game seed* pair; enter both in the game's Advanced Setup to start
+browser. The result is a *game seed + map seed* pair; enter both in the game's Advanced Setup to start
 exactly that map.
 
 It contains no game files: at run time it reads the game, mods and cache databases installed on your PC.
@@ -81,6 +84,10 @@ It contains no game files: at run time it reads the game, mods and cache databas
 ### Features
 
 - Bulk rolling: map script (Rivers, Great_Steppe, ...), size, your leader, seed ranges, parallel workers.
+- Import a configuration saved on the game's setup screen (.Civ6Cfg): map, size, leader and options are filled in,
+  seeds on request.
+- Vanilla rules: maps for the Apocalypse and Secret Societies modes, which change the map.
+- Map fingerprint: tells whether two PCs or two Harmony in Diversity versions give the same map for a seed pair.
 - Key city-states are guaranteed: every map of a batch contains the city-states you pick, so a seed can be
   played with default game settings.
 - Filters and scoring: key city-states near the start, foreign continents, sea, fresh water, rivers, natural

@@ -600,7 +600,10 @@ class StartPositioner:
                 out["regions_fert_equal_inbounds_sum"] += (s & MASK) == r.fert
         finally:
             self._cache_off()
-        self.counts["ComputeRowFertility"] -= len(self.major)
+        # bookkeeping only: take back the calls made just above. The key is absent when the map has no major
+        # region at all (nothing was chopped, nothing summed): that case used to end in a KeyError.
+        if self.major:
+            self.counts["ComputeRowFertility"] -= len(self.major)
         return out
 
     def divide_map_into_minor_regions(self, n):

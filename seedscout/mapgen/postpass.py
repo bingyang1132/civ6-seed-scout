@@ -20,6 +20,9 @@ The rule that fired is recorded per entry in meta.json["postpass"].
 Phases: (1) every selected script is loaded in registration order (Suk does its work here); (2) then the
 engine's new-game LuaEvents (NEW_GAME_LUA_EVENTS: NewGameInitialized) are fired, handlers in Add order
 (BD - Wetlands' AddSwamp). Events.* handlers are recorded but never fired (game-core events are not modelled).
+HID scripts that go with an entry ("hid_before"): newer HID builds ship a gameplay script of their own that the
+game runs before the mod's script (hid_scripts()). It is not an entry: it follows the entry it belongs to, so the
+selection above and stored lists such as "suk_oceans" keep their meaning on every HID build.
 KNOWN_UNSUPPORTED lists map-affecting mods found in the user's mod set that are NOT modelled; when they are
 enabled (or, without a mod list, present on disk) they are listed in meta.json["postpass"]
 ["unsupported_map_affecting_mods"] and a warning is printed.
@@ -45,6 +48,8 @@ HID_GUID = env.HID_GUID     # Harmony in Diversity (Civ6HarmonyInDiversity)
 # `includes`: directories searched by include() before the common VFS dirs (the mod's own ImportFiles).
 # The mod's folder ("root") is looked up at run time (env.find_mod: Workshop item, then a Mods folder holding the
 # GUID), see mod_root().
+# `hid_before`: scripts of the user's OWN HID folder that the game runs before `scripts`, under the same criteria;
+# older HID builds do not have them and run exactly as before (hid_scripts()).
 # `criteria`: game parameters (UI "Game.<id>") that the modinfo's ActionCriteria require.
 POSTPASS_MODS = [
     {
@@ -53,6 +58,10 @@ POSTPASS_MODS = [
         "guid": "4922ba47-61e1-4b15-9281-db996b14522d",
         "workshop_id": "2542898147",
         "scripts": ["Lua/Suk_OceansMapGen.lua"],
+        # HID places kelp and sea resources itself since 2026-12-22 (cloud branch 24aa3c9); this script sets Suk's two
+        # "already done" Game properties unless the map was not made by HID. DL.modinfo: LoadOrder -1000, criteria
+        # Suk_Oceans_Rework_Expansion2 (= GAMEMODE_SUK_OCEANS 1), so it loads before every script of LoadOrder 0.
+        "hid_before": ["ModSupport/SukOceans/HD_SkipSukMapGen.lua"],
         "includes": ["Lua"],
         "criteria": {"GAMEMODE_SUK_OCEANS": True},
         "order": 12,
@@ -202,6 +211,45 @@ def _script_registered(e, script, registered):
                for r in registered)
 
 
+def _hid_registers(root, script):
+    """True when HID's modinfo lists `script` in an AddGameplayScripts action (a file that is merely shipped is
+    not run by the game)."""
+    for name in sorted(os.listdir(root)):
+        if not name.lower().endswith(".modinfo"):
+            continue
+        with open(os.path.join(root, name), encoding="utf-8-sig", errors="replace") as f:
+            txt = re.sub(r"<!--.*?-->", "", f.read(), flags=re.S)
+        for block in re.findall(r"<AddGameplayScripts\b.*?</AddGameplayScripts>", txt, re.S):
+            files = re.findall(r"<File\b[^>]*>\s*(.*?)\s*</File>", block, re.S)
+            if any(x.replace("\\", "/").lower() == script.lower() for x in files):
+                return True
+    return False
+
+
+def hid_scripts(e, info, hid_root=None):
+    """HID's own scripts that the game runs before the scripts of entry `e` -> list of {"script", "path", "run",
+    "rule"}; [] when this HID build has none (or HID is absent / not enabled). Only asked for entries that run."""
+    root = hid_dir() if hid_root is None else hid_root
+    out = []
+    if not root or not os.path.isdir(root) or \
+            (info.get("enabled_ids") is not None and _norm(HID_GUID) not in info["enabled_ids"]):
+        return out
+    for sc in e.get("hid_before") or []:
+        path = os.path.join(root, sc)
+        reg = info.get("registered_scripts")
+        if reg is not None:         # what that game really ran, whatever HID build is installed now
+            if not any(r.lower().endswith("/" + sc.lower()) for r in reg):
+                continue
+            ok = os.path.isfile(path)
+            rule = "registered in Modding.log" + ("" if ok else "; but missing in the installed HID")
+        else:
+            if not os.path.isfile(path) or not _hid_registers(root, sc):
+                continue
+            ok, rule = True, "in HID's modinfo (AddGameplayScripts)"
+        out.append({"script": sc, "path": path, "run": ok, "rule": rule})
+    return out
+
+
 def select(spec, info):
     """Returns (entries to run in order, per-entry decision list, unsupported list)."""
     spec = (spec or "auto").strip()
@@ -235,9 +283,13 @@ def select(spec, info):
                 "present" if on_disk else "NOT present", e["criteria"])
         if ok and not on_disk:
             ok, rule = False, rule + "; but scripts missing on disk"
-        decisions.append({"key": e["key"], "name": e["name"], "guid": e["guid"], "run": ok, "rule": rule})
+        d = {"key": e["key"], "name": e["name"], "guid": e["guid"], "run": ok, "rule": rule}
         if ok:
             run.append(e)
+            own = hid_scripts(e, info)
+            if own:                 # key absent on HID builds without such a script
+                d["hid_before"] = own
+        decisions.append(d)
     unsupported = []
     for u in KNOWN_UNSUPPORTED:
         if info.get("registered_scripts") is not None:
@@ -450,7 +502,9 @@ class PostPass:
         def db_query(sql, *args):
             # DB.Query (gameplay context): rows of the gameplay database as tables keyed by column name.
             # [I] 1-based array in SQLite result order; INTEGER/REAL -> number, TEXT -> string, NULL -> absent.
-            db = env.connect_ro(gi.path)
+            # the session's in-memory copy when game modes changed it (gamemodes.py), else the DB file as before
+            own = getattr(gi, "modes_changed", False)
+            db = gi.db if own else env.connect_ro(gi.path)
             try:
                 cur = db.execute(sql, [a for a in args])
                 cols = [c[0] for c in cur.description]
@@ -458,7 +512,8 @@ class PostPass:
                 for row in cur.fetchall():
                     out.append({c: v for c, v in zip(cols, row) if v is not None})
             finally:
-                db.close()
+                if not own:
+                    db.close()
             rep.setdefault("db_queries", []).append({"sql": " ".join(str(sql).split()), "rows": len(out)})
             return out
         L.register("_N.pp_db_query", db_query)
@@ -500,8 +555,11 @@ class PostPass:
                 cur_dirs.append(os.path.join(HID_DIR, "Maps", "Utility"))
             cur_dirs.extend(vfs_tail())
             rep["ran"].append(e["key"])
-            for sc in e["scripts"]:
-                path = os.path.join(root, sc)
+            jobs = [(os.path.join(root, sc), sc) for sc in e["scripts"]]
+            if getattr(s, "data_profile", "hid") != "vanilla":      # HID installed but not in this game's data
+                own = next((d.get("hid_before") or [] for d in self.decisions if d["key"] == e["key"]), [])
+                jobs = [(h["path"], h["script"]) for h in own if h["run"]] + jobs
+            for path, sc in jobs:
                 prefix = os.path.splitext(os.path.basename(sc))[0]
                 t0, p0 = len(s.rng.trace), len(s.prints)
                 feat0, res0 = w.feature.copy(), w.resource.copy()

@@ -358,7 +358,9 @@ class FakeTree(unittest.TestCase):
         d = self.detect()
         c = d["info"]["hid_check"]
         self.assertEqual((c["status"], c["math_random"]), ("newer", 1))
-        self.assertTrue(any("未验证过的和而不同版本 2.3" in w for w in d["warnings"]), d["warnings"])
+        # an HID version that was never compared with the game is a calm note, not a reminder (mapfp.py)
+        self.assertFalse(any("2.3" in w for w in d["warnings"]), d["warnings"])
+        self.assertIn("版本 2.3", c["version_note"])
         self.assertTrue(any("1 处 math.random" in w for w in d["warnings"]), d["warnings"])
         # vanilla profile: HID is not used, so its version is not a reminder
         self._disable_hid()

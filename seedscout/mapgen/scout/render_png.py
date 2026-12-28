@@ -287,8 +287,8 @@ def render_rings(ctx, a, path, radius=9, s=34):
         _text_c(dr, (cx, cy + 14), name, f_plate, (0, 0, 0) if not st["major"] else (255, 255, 255))
     # 6. title + legend
     m, st0 = a["map"], a["start"]
-    title = "%s 的出生点 (%d,%d)  %s %s  地图种子 %s  游戏种子 %s" % (st0["civ_zh"], st0["x"], st0["y"], m["script"],
-                                                         m["map_size_zh"] or "", m["map_seed"], m["game_seed"])
+    title = "%s 的出生点 (%d,%d)  %s %s  游戏种子 %s  地图种子 %s" % (st0["civ_zh"], st0["x"], st0["y"], m["script"],
+                                                         m["map_size_zh"] or "", m["game_seed"], m["map_seed"])
     dr.text((12, 10), title, font=f_big, fill=(0, 0, 0))
     w = a["water"]
     nf = a["continents"]["nearest_foreign"]
@@ -354,11 +354,11 @@ def _n(v):
 
 
 def render_thumbnail(ctx, a, path, s=5.0, label_cs=True):
-    """Whole map, X-rolled so the human start is centred; starts marked; 9-ring outline; continent borders."""
+    """Whole map, X-rolled so the human start is centred (maps that wrap); starts marked; 9-ring outline; continent borders."""
     md, g = ctx.md, ctx.g
     c = a["start"]["plot"]
     cx0, _cy0 = g.xy(c)
-    shift = md.W // 2 - cx0
+    shift = md.W // 2 - cx0 if md.wrap_x else 0          # a map that does not wrap has real edges
     hw = s * SQ3
     margin = 8
     title_h = 30
@@ -424,7 +424,7 @@ def render_thumbnail(ctx, a, path, s=5.0, label_cs=True):
     dr.ellipse([px - 9, py - 9, px + 9, py + 9], fill=(255, 30, 30), outline=(255, 255, 255), width=3)
     _text_c(dr, (px, py - 18), "我", fb, (255, 255, 255), stroke=(200, 0, 0))
     m = a["map"]
-    dr.text((8, 6), "全图 (以出生点为中心横向平移)  红=文明  黄=城邦  ★=关键城邦  白框=9环  黑线=大陆分界   %s 地图种子 %s"
-            % (m["script"], m["map_seed"]), font=_font(13, True), fill=(255, 255, 255))
+    dr.text((8, 6), "全图 (%s)  红=文明  黄=城邦  ★=关键城邦  白框=9环  黑线=大陆分界   %s 地图种子 %s"
+            % ("以出生点为中心横向平移" if md.wrap_x else "左右不相连", m["script"], m["map_seed"]), font=_font(13, True), fill=(255, 255, 255))
     img.save(path)
     return path

@@ -21,8 +21,8 @@ def yn(b):
 def summary_lines(a):
     m, s, w, c = a["map"], a["start"], a["water"], a["continents"]
     L = []
-    L.append("地图: %s  尺寸 %s (%dx%d)  地图种子 %s  游戏种子 %s" % (m["script"], m["map_size_zh"], m["W"], m["H"],
-                                                         m["map_seed"], m["game_seed"]))
+    L.append("地图: %s  尺寸 %s (%dx%d)  游戏种子 %s  地图种子 %s" % (m["script"], m["map_size_zh"], m["W"], m["H"],
+                                                         m["game_seed"], m["map_seed"]))
     L.append("玩家 %d: %s (%s)  出生点 (%d,%d)  %s%s%s  大陆 %s" % (
         s["player"], s["civ_zh"], s["leader_zh"], s["x"], s["y"], s["terrain_zh"],
         ("/" + s["feature_zh"]) if s.get("feature_zh") else "", ("/" + s["resource_zh"]) if s.get("resource_zh") else "",

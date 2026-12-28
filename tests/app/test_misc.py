@@ -28,6 +28,16 @@ class SeedTest(unittest.TestCase):
         self.assertTrue(engine.TAG_RX.match("m-3_g4"))
         self.assertFalse(engine.TAG_RX.match("..\\x"))
 
+    def test_pair_list_order(self):
+        import server
+        f = server.parse_pairs
+        self.assertEqual(f("-883295541 -883295540\n12345，777 # x\n5 / 9", True),
+                         [[-883295540, -883295541], [777, 12345], [9, 5]])
+        self.assertEqual(f("-883295540 -883295541", True), [[-883295540, -883295541]])     # copied from an old version
+        self.assertEqual(f("777 12345\n1 2", False), [[777, 12345], [1, 2]])               # old saved requests
+        for bad in ("", "1", "1 2 3", "a b", "99999999999 1"):
+            self.assertRaises(ValueError, f, bad, True)
+
 
 class SessionCmdTest(unittest.TestCase):
     def test_parse(self):

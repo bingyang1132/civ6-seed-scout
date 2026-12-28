@@ -8,6 +8,8 @@ validated (config.validate_path_value) and run/report/capture identifiers must m
 processes started are the fixed engine commands in engine.py / validate.py.
 """
 import argparse
+import base64
+import binascii
 import json
 import mimetypes
 import os
@@ -32,13 +34,16 @@ import diag  # noqa: E402
 import engine as engine_mod  # noqa: E402
 import favorites as fav  # noqa: E402
 import filterspec  # noqa: E402
+import gamecfg  # noqa: E402
 import gamedata  # noqa: E402
 import hidmeta  # noqa: E402
 import paths  # noqa: E402
+import mapfp  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
+import gamemodes  # noqa: E402  (mapgen/gamemodes.py)
 import validate  # noqa: E402
 
-VERSION = "0.4.5"
+VERSION = "0.5.0"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -57,6 +62,45 @@ def _fmt_secs(x):
     if x < 5400:
         return "%d 分钟" % round(x / 60)
     return "%.1f 小时" % (x / 3600)
+
+
+def rint(v, lo, hi, label, default=None):
+    if v in (None, ""):
+        if default is None:
+            raise ValueError("%s 不能为空" % label)
+        return default
+    try:
+        x = int(str(v).strip())
+    except ValueError:
+        raise ValueError("%s 应为整数" % label)
+    if not lo <= x <= hi:
+        raise ValueError("%s 应在 %d–%d 之间" % (label, lo, hi))
+    return x
+
+
+def parse_pairs(text, game_first):
+    """Seed list text -> [[map seed, game seed]]. game_first: the page's order, as in the game's own setup page;
+    requests without pairs_order (saved before 0.5.0, favourites) have the map seed first."""
+    I32 = 2 ** 31
+    if not isinstance(text, str) or len(text) > 2_000_000:
+        raise ValueError("种子列表过长")
+    pairs = []
+    for ln, line in enumerate(text.replace("，", ",").splitlines(), 1):
+        parts = line.split("#")[0].replace(",", " ").replace("/", " ").split()
+        if not parts:
+            continue
+        if len(parts) != 2:
+            raise ValueError("第 %d 行应为“游戏种子 地图种子”" % ln)
+        g, m = parts if game_first else parts[::-1]
+        g = rint(g, -I32, I32 - 1, "第 %d 行游戏种子" % ln)
+        m = rint(m, -I32, I32 - 1, "第 %d 行地图种子" % ln)
+        # copied from a version before 0.5.0 (map seed first): the game's own pairs are map = game + 1
+        if game_first and g == m + 1:
+            g, m = m, g
+        pairs.append([m, g])
+    if not pairs or len(pairs) > 100000:
+        raise ValueError("种子列表为空或超过 100000 行")
+    return pairs
 
 
 class App:
@@ -167,8 +211,15 @@ class App:
                 scripts = [dict(s, options=mapopts.options_for(s["script"], loc_db=loc, sources=srcs)) for s in scripts]
             except Exception:  # noqa: BLE001  (no options listed = defaults only, as before)
                 scripts = [dict(s, options=[]) for s in scripts]
+            # game modes (gamemodes.py): only the vanilla profile offers the map-affecting ones (天启, 秘密结社);
+            # default = what the gameplay DB in use shows
+            try:
+                modes = gamemodes.catalog(prof, gdb, f["game_dir"]["value"])
+            except Exception:  # noqa: BLE001
+                modes = {"offered": [], "others": [], "in_db": [], "default": []}
+            modes["note"] = gamemodes.NOTE_UNVERIFIED
             m = {"profile": prof, "profile_zh": detect.PROFILE_ZH[prof], "experimental": prof == "vanilla",
-                 "scripts": scripts, "scripts_unsupported": unsupported,
+                 "scripts": scripts, "scripts_unsupported": unsupported, "game_modes": modes,
                  "sizes": gamedata.map_sizes(cdb, prof),
                  "leaders": gamedata.leaders(gdb, nm), "city_states": gamedata.city_states(gdb, nm),
                  "rule_ui": filterspec.ui_catalog(), "templates": filterspec.templates(prof),
@@ -359,8 +410,12 @@ class App:
                 want = mapopts.validate(req.get("map_options"), self.script_options(req.get("script")))
             except mapopts.OptionError:
                 want = {}
+            try:
+                want_modes = gamemodes.parse(req.get("game_modes")) if self.profile() == "vanilla" else []
+            except gamemodes.ModeError:
+                want_modes = []
             runs = [r for r in runs if r.get("script") == req.get("script") and r.get("size") == req.get("size")
-                    and (r.get("map_options") or {}) == want]
+                    and (r.get("map_options") or {}) == want and list(r.get("game_modes") or []) == want_modes]
         results, used, no_probe, bad, old_river = [], [], 0, 0, 0
         for r in runs:
             try:
@@ -454,23 +509,12 @@ class App:
         if size not in sizes:
             raise ValueError("请选择地图尺寸")
 
-        def rint(v, lo, hi, label, default=None):
-            if v in (None, ""):
-                if default is None:
-                    raise ValueError("%s 不能为空" % label)
-                return default
-            try:
-                x = int(str(v).strip())
-            except ValueError:
-                raise ValueError("%s 应为整数" % label)
-            if not lo <= x <= hi:
-                raise ValueError("%s 应在 %d–%d 之间" % (label, lo, hi))
-            return x
 
         try:
             map_options = mapopts.validate(req.get("map_options"), scripts[script].get("options") or [])
         except mapopts.OptionError as e:
             raise ValueError(str(e))
+        game_modes = self.validate_game_modes(req.get("game_modes"))
         majors = rint(req.get("majors"), 2, 24, "文明数", sizes[size]["majors"])
         css = rint(req.get("city_states"), 0, 40, "城邦数", sizes[size]["city_states"])
         leaders = {l["leader"]: l for l in meta["leaders"]}
@@ -486,21 +530,7 @@ class App:
             seeds = {"mode": mode, "map_seed": rint(sd.get("map_seed"), -I32, I32 - 1, "地图种子"),
                      "count": rint(sd.get("count"), 1, 100000, "张数")}
         elif mode == "list":
-            pairs = []
-            text = sd.get("pairs_text") or ""
-            if not isinstance(text, str) or len(text) > 2_000_000:
-                raise ValueError("种子列表过长")
-            for ln, line in enumerate(text.replace("，", ",").splitlines(), 1):
-                line = line.split("#")[0].strip()
-                if not line:
-                    continue
-                parts = [x for x in line.replace(",", " ").replace("\t", " ").split(" ") if x]
-                if len(parts) != 2:
-                    raise ValueError("第 %d 行应为“地图种子 游戏种子”" % ln)
-                pairs.append([rint(parts[0], -I32, I32 - 1, "第 %d 行地图种子" % ln),
-                              rint(parts[1], -I32, I32 - 1, "第 %d 行游戏种子" % ln)])
-            if not pairs or len(pairs) > 100000:
-                raise ValueError("种子列表为空或超过 100000 行")
+            pairs = parse_pairs(sd.get("pairs_text") or "", sd.get("pairs_order") == "game_map")
             seeds = {"mode": mode, "pairs": pairs}
         else:
             raise ValueError("请选择种子方式")
@@ -536,11 +566,16 @@ class App:
               "map_options": map_options,
               "map_options_text": mapopts.describe(map_options, scripts[script].get("options")),
               "options_unverified": bool(map_options),
+              # map-affecting game modes (vanilla only; [] = none); marked 未与实机对比 until a capture confirms them
+              "game_modes": game_modes, "game_modes_text": gamemodes.describe(game_modes),
+              "modes_unverified": any(not gamemodes.get(k)["verified"] for k in game_modes),
               "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
               "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, None, list_names),
               "require_keys": bool(keys),
               "key_names": {k: list_names["city_states"].get(k, k) for k in keys},
               "post_mods": post, "mod_list": mod_list,
+              # map fingerprint of this batch: components, joined per map with the post-pass scripts that ran for it
+              "map_fp": {k: (env["info"].get("map_fp") or {}).get(k) for k in ("profile", "maps", "post", "data", "state")},
               "ocean_start_leaders": [l["leader"] for l in meta["leaders"] if l["ocean_start"]],
               "paths": {"python": self.p("python_exe"), "engine_dir": self.p("engine_dir"),
                         "gameplay_db": self.p("gameplay_db") if f["gameplay_db"]["ok"] else None,
@@ -548,6 +583,49 @@ class App:
               "request": req}
         return sp
 
+
+    def saves_dir(self):
+        return gamecfg.saves_dir(self.env()["fields"]["mods_dir"]["value"])
+
+    def game_configs(self):
+        """The game's saved configurations for the import list (read-only)."""
+        root = self.saves_dir()
+        items, more = gamecfg.list_configs(root, self.meta())
+        return {"items": items, "more": more, "found": bool(root)}
+
+    def import_config(self, body):
+        """One saved configuration -> what the request page fills in. body: {"id"} of the list, or {"data"} = the
+        content of a file the user picked (base64)."""
+        if body.get("data") is not None:
+            try:
+                x = gamecfg.read(base64.b64decode(str(body["data"]), validate=True))
+            except binascii.Error:
+                raise ValueError("文件内容没有传完整，请重试")
+        else:
+            x = gamecfg.read_listed(self.saves_dir(), body.get("id"))
+        env = self.env()
+        out = gamecfg.to_request(x, self.meta())
+        user = env["fields"]["user_dir"]["value"]
+        db = os.path.join(user, "Mods.sqlite") if user else ""
+        out["mods"] = gamecfg.compare_mods(x, detect.enabled_mods(db), env["info"].get("map_mods"), detect.HID_GUID,
+                                           env["fields"]["workshop_dir"]["value"], detect.dlc_mod_ids(db) if db else ())
+        return out
+
+    def validate_game_modes(self, value):
+        """Request's game modes -> keys (registry order). Refused (Chinese): unknown keys, modes in the HD profile,
+        modes whose data this machine cannot build (no DLC folder and the DB lacks the rows)."""
+        try:
+            keys = gamemodes.parse(value)
+        except gamemodes.ModeError as e:
+            raise ValueError(str(e))
+        if not keys:
+            return []
+        f = self.env()["fields"]
+        gdb = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
+        bad = gamemodes.problems(keys, gdb, f["game_dir"]["value"], self.profile())
+        if bad:
+            raise ValueError("；".join(bad))
+        return keys
 
     # ------------------------------------------------------------ favourites
     def fav_items(self):
@@ -557,6 +635,10 @@ class App:
         """Item + share code + whether its fingerprint matches the current gameplay DB."""
         cur = self.meta().get("fingerprint")
         v = dict(it)
+        v["map_fp_local"] = self.local_map_fp(it["setup"])
+        diff = mapfp.compare(it.get("map_fp"), v["map_fp_local"])
+        v["map_fp_match"] = None if diff is None else not (diff["scripts"] or diff["data"])
+        v["map_fp_text"] = mapfp.difference_text(diff)
         v["share"] = fav.share_code(it)
         if isinstance(it.get("filter"), dict):
             try:
@@ -565,7 +647,15 @@ class App:
                 v["filter_text"] = "（条件与本机玩法数据库不符，无法显示）"
         v["fp_match"] = None if not (cur and it.get("fingerprint")) else cur == it["fingerprint"]
         v["map_options_text"] = self.options_text(it["setup"])
+        v["game_modes_text"] = gamemodes.describe(it["setup"].get("game_modes"))
         return v
+
+    def local_map_fp(self, setup):
+        """Map fingerprint this machine would give a map of this setup (None when unknown)."""
+        c = self.env()["info"].get("map_fp") or {}
+        pm = (setup or {}).get("post_mods") or "auto"
+        keys = c.get("auto") if pm == "auto" else [] if pm == "none" else pm.split(",")
+        return mapfp.combine(c, keys)
 
     def script_options(self, script):
         return next((s.get("options") or [] for s in self.meta()["scripts"] if s["script"] == script), [])
@@ -602,6 +692,10 @@ class App:
                 mapopts.validate(setup["map_options"], self.script_options(setup["script"]))
             except mapopts.OptionError as e:
                 w.append(str(e))
+        if setup.get("game_modes"):
+            f = env["fields"]
+            w += gamemodes.problems(setup["game_modes"], f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None,
+                                    f["game_dir"]["value"], meta["profile"])
         pm = setup.get("post_mods") or "auto"
         if pm not in ("auto", "none"):
             ok = {m["key"] for m in env["info"].get("map_mods") or [] if m["supported"]}
@@ -620,6 +714,7 @@ class App:
         st["size_zh"] = st.get("size_zh") or sz.get(st["size"], "")
         st["human_zh"] = st.get("human_zh") or (ld.get(st["human"], st["human"]) if st.get("human") else "随机")
         st["map_options_text"] = self.options_text(st)
+        st["game_modes_text"] = gamemodes.describe(st.get("game_modes"))
 
     def regenerate(self, it):
         """Start a one-map run (built-in engine) reproducing a favourite. -> run_id"""
@@ -630,6 +725,7 @@ class App:
         filt = it.get("filter") if isinstance(it.get("filter"), dict) else {}
         req = {"script": st["script"], "size": st["size"], "majors": st["majors"], "city_states": st["city_states"],
                "human": st.get("human") or "", "workers": 1, "map_options": dict(st.get("map_options") or {}),
+               "game_modes": list(st.get("game_modes") or []),
                "seeds": {"mode": "list", "pairs_text": "%d %d" % (st["map_seed"], st["game_seed"])},
                "filter": filt}
         try:
@@ -789,6 +885,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/favorites":
             return self._send(200, {"items": [A.fav_view(i) for i in A.fav_items()],
                                     "fingerprint": A.meta().get("fingerprint"), "path": fav.path(A.home)})
+        if u.path == "/api/gamecfg":
+            return self._send(200, A.game_configs())
         if u.path == "/api/captures":
             v = A.validator
             return self._send(200, {"captures": v.list(A.p("captures_dir")), "collect": v.collect_job,
@@ -842,6 +940,8 @@ class Handler(BaseHTTPRequestHandler):
                     A.cfg["presets"][name] = b.get("request")
                 config.save(A.cfg)
             return self._send(200, {"ok": True, "presets": A.cfg["presets"]})
+        if u.path == "/api/gamecfg":
+            return self._send(200, A.import_config(b))
         if u.path == "/api/runs":
             req = b.get("request") or {}
             A.require_game_build()
@@ -889,14 +989,16 @@ def _fav_post(self, path, b):
     try:
         if path == "/api/share":            # share code of a result row without saving it
             meta, row = A.run_row(b.get("run_id"), b.get("tag"))
-            it = fav.item_from_run(meta, row, A.meta().get("fingerprint"))
+            it = fav.item_from_run(meta, row, A.meta().get("fingerprint"),
+                                   engine_mod.map_fp_of(meta, row.get("postpass"))[0] or None)
             return self._send(200, {"share": fav.share_code(it)})
         with A.lock:
             items = A.fav_items()
             by_id = {i["id"]: i for i in items}
             if path == "/api/favorites/add":
                 meta, row = A.run_row(b.get("run_id"), b.get("tag"))
-                it = fav.item_from_run(meta, row, A.meta().get("fingerprint"))
+                it = fav.item_from_run(meta, row, A.meta().get("fingerprint"),
+                                       engine_mod.map_fp_of(meta, row.get("postpass"))[0] or None)
                 items, added, dup = fav.merge(items, [it])
                 fav.save(A.home, items)
                 k = fav.dedupe_key(it["setup"])
@@ -938,10 +1040,16 @@ def _fav_post(self, path, b):
                 cur = A.meta().get("fingerprint")
                 warn = []
                 for n in added:
-                    if cur and n.get("fingerprint") and n["fingerprint"] != cur:
+                    diff = mapfp.compare(n.get("map_fp"), A.local_map_fp(n["setup"]))
+                    if diff is not None:        # says which part differs; the DB fingerprint is for older codes
+                        if mapfp.difference_text(diff):
+                            warn.append("%d / %d：%s（地图指纹 %s，本机 %s）" % (
+                                n["setup"]["game_seed"], n["setup"]["map_seed"], mapfp.difference_text(diff),
+                                n["map_fp"], A.local_map_fp(n["setup"])))
+                    elif cur and n.get("fingerprint") and n["fingerprint"] != cur:
                         warn.append("%d / %d：模组组合或游戏版本指纹不同（%s ≠ 本机 %s），重新生成的地图可能不一样" % (
-                            n["setup"]["map_seed"], n["setup"]["game_seed"], n["fingerprint"], cur))
-                    warn += ["%d / %d：%s" % (n["setup"]["map_seed"], n["setup"]["game_seed"], x)
+                            n["setup"]["game_seed"], n["setup"]["map_seed"], n["fingerprint"], cur))
+                    warn += ["%d / %d：%s" % (n["setup"]["game_seed"], n["setup"]["map_seed"], x)
                              for x in A.check_setup(n["setup"])]
                 return self._send(200, {"ok": True, "added": len(added), "duplicates": dup, "warnings": warn,
                                         "ids": [n["id"] for n in added]})

@@ -159,10 +159,12 @@ class HidVersionTest(unittest.TestCase):
             self.assertEqual(c["status"], "verified")
             c = detect.hid_version_check(hid, "2.3")
             self.assertEqual(c["status"], "newer")
-            self.assertIn("未验证过的和而不同版本 2.3", c["notes"][0])
+            self.assertIn("版本 2.3 比对比过的 2.2 新", c["version_note"])      # a hint, not a reminder
+            self.assertEqual(c["notes"], [])
             c = detect.hid_version_check(hid, "2.1")
             self.assertEqual(c["status"], "older")
-            self.assertIn("2.1", c["notes"][0])
+            self.assertIn("2.1", c["version_note"])
+            self.assertEqual(c["notes"], [])
             c = detect.hid_version_check(hid, "dev")
             self.assertEqual((c["status"], c["notes"]), ("unknown", []))
             with open(os.path.join(hid, "Maps", "Utility", "x.lua"), "w", encoding="utf-8") as f:

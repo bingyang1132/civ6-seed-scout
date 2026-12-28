@@ -81,7 +81,7 @@ async function loadEnv(refresh) {
 const chkLevel = c => c.level === "info" ? "info" : (c.level === "error" || (!c.level && !c.ok)) ? "bad" : "ok";
 const stateSpan = (lvl, text) => `<span class="st ${lvl}">${esc(text)}</span>`;
 // data profile banner (hid / vanilla); vanilla is experimental (never compared plot by plot with the game)
-const EXP_NOTE = "试验性（未与实机逐格对比）";
+const EXP_NOTE = "试验性";
 function profileHtml(i, where) {
   if (!i || !i.profile) return "";
   const exp = i.profile === "vanilla";
@@ -89,7 +89,7 @@ function profileHtml(i, where) {
   const dataTxt = data.ok === false ? `<span class="st bad">没有可用的${esc(i.profile_zh)}数据，现在不能刷图（见下面的提醒）</span>` : "";
   return `<div class="profile${exp ? " exp" : ""}"><b>数据模式：${esc(i.profile_zh)}</b>${exp ? `<span class="exptag">${EXP_NOTE}</span>` : ""}
     <span class="muted">${esc(i.profile_reason || "")}。按游戏模组管理器里当前选中的模组组自动选择${where === "env" ? "（启用和而不同 → 和而不同模式；没有安装或没有启用 → 原版模式）" : ""}。</span>
-    ${exp ? `<br>原版模式用游戏自带的风云变幻地图脚本和原版文明、城邦；生成的图还没有和实机逐格对比过，可能和游戏里不一样。` : ""} ${dataTxt}</div>`;
+    ${exp ? `<br>原版模式用游戏自带的风云变幻地图脚本和原版文明、城邦；已和实机逐格对比过 2 局（大陆、小），完全一致；其他地图和尺寸还没有对比过。` : ""} ${dataTxt}</div>`;
 }
 // game build check (detect.gamecore_build: the GameCore DLL file hashed at the engine's entry points)
 function buildState(b) {
@@ -99,15 +99,25 @@ function buildState(b) {
     b.status === "mismatch" ? stateSpan("bad", `不是刷图器适配的 ${want}：刷图会全部出错（见上面的提醒）`) :
     b.status === "missing" ? stateSpan("bad", "缺少游戏核心文件（见上面的提醒）") : stateSpan("info", "没能确认是否为 " + want);
 }
-// Harmony in Diversity version vs the versions compared with real games (detect.hid_version_check)
-function hidVersionState(c) {
-  if (!c || !c.version) return "";
-  const ver = (c.verified || []).join("、");
-  const s = c.math_random ? stateSpan("bad", "旧版本（种子复制进游戏开不出同一张图）") :
-    c.status === "verified" ? stateSpan("ok", "已与实机逐格对比") :
-    c.status === "newer" ? stateSpan("info", `未验证（只对比过 ${ver}）`) :
-    c.status === "older" ? stateSpan("info", `比验证过的 ${ver} 旧`) : "";
+// Harmony in Diversity's map scripts vs the ones compared with real games (mapfp.check; reminders only)
+function hidVersionState(c, m) {
+  const s = c && c.math_random ? stateSpan("bad", "旧版本（种子复制进游戏开不出同一张图）") :
+    !m || m.profile !== "hid" ? "" :
+    m.state === "stale" ? stateSpan("bad", "文件比上次开局新") :
+    m.state === "verified" ? stateSpan("ok", "已验证") :
+    m.state === "unverified" ? stateSpan("info", "未验证") : "";
   return s ? " " + s : "";
+}
+function mapFpText(m) {
+  if (!m) return "-";
+  const cls = m.state === "verified" ? "ok" : m.state === "stale" ? "bad" : "info";
+  return (m.id ? `<code>${esc(m.id)}</code> ` : "") + `<span class="st ${cls}" style="white-space:normal">${esc(m.text || "")}</span>`;
+}
+// game modes the game behind the gameplay DB in use had on (detect.game_modes_info)
+function gameModesEnvText(i) {
+  const g = i.game_modes; if (!g) return "-";
+  return esc(g.text || "无") + (g.note ? `<br><span class="st info">${esc(g.note)}</span>` : "") +
+    (g.unavailable ? `<br><span class="muted">${esc(g.unavailable)}</span>` : "");
 }
 function renderEnv(j) {
   const e = j.env, f = e.fields;
@@ -130,10 +140,12 @@ function renderEnv(j) {
     ["Mods.sqlite 时间", i.mods_sqlite_mtime || "-"],
     ["当前模组组", i.enabled_group ? `${i.enabled_group}（启用 ${i.enabled_mod_count} 个）` : "未知"],
     ["数据模式", (i.profile_zh || "-") + (i.profile === "vanilla" ? "，" + EXP_NOTE : "")],
+    ["地图指纹", mapFpText(i.map_fp), 1],
+    ["上一局的游戏模式", gameModesEnvText(i), 1],
     ["刷图引擎", j.engine.title], ["roll.py", j.engine.roll_status || "-"],
   ].map(r => `<tr><th>${esc(r[0])}</th><td>${r[2] ? r[1] : esc(r[1])}</td></tr>`).join("");
   $("#env-hid").innerHTML = "<tr><th>文件夹</th><th>版本</th><th>启用</th></tr>" + (i.hid || []).map(h =>
-    `<tr><td>${esc(h.folder)}${h.main ? "" : ' <span class="muted">（可选子模组）</span>'}</td><td>${esc(h.version || "-")}${h.main ? hidVersionState(i.hid_check) : ""}</td><td>${
+    `<tr><td>${esc(h.folder)}${h.main ? "" : ' <span class="muted">（可选子模组）</span>'}</td><td>${esc(h.version || "-")}${h.main ? hidVersionState(i.hid_check, i.map_fp) : ""}</td><td>${
       h.enabled == null ? stateSpan("info", "未知（没有 Mods.sqlite）") : h.enabled ? stateSpan("ok", "已启用") :
       h.main ? stateSpan(i.profile === "vanilla" ? "info" : "bad", i.profile === "vanilla" ? "未启用（按原版模式刷图）" : "未启用") : stateSpan("info", "未启用（可选）")}</td></tr>`).join("") +
     ((i.hid || []).some(h => h.main) ? "" : `<tr><td colspan="3">${stateSpan("info", "本地 Mods 目录和创意工坊目录里都没有找到和而不同（按原版模式刷图）")}</td></tr>`);
@@ -217,6 +229,7 @@ async function loadMeta() {
   renderTemplates();
   renderPresets();
   applyRequest(META.last_request || defaultRequest());
+  MODES = null; renderModes();      // game modes start from what the last game had (the gameplay DB in use)
   renderLeaders(); renderCS();
 }
 // after a path change: the form data (scripts, leaders, city states, lists) may differ, so load it again; the form
@@ -553,8 +566,8 @@ function renderTrial() {
   let h = `<div class="muted">按以往 ${t.runs.length} 个批次（同脚本、同尺寸）里存了摘要的 ${t.maps} 张图重新判断，不重新生成地图${t.no_probe ? `；${t.no_probe} 张旧结果没有摘要，未计入` : ""}${t.old_river ? `；${t.old_river} 张是旧版本刷的，河流和淡水数据有误，未计入` : ""}${t.limited ? "；只取前 50000 张" : ""}。</div>`;
   if (!t.maps) h += `<p class="muted">没有可用的地图：先用当前脚本和尺寸刷一批（新版本刷出的每张图都会存摘要）。</p>`;
   h += statsTable(t.stats, t.texts, t.rules);
-  if (t.top && t.top.length) h += `<details><summary>通过的图（按分数，前 ${t.top.length} 张）</summary><table class="rows"><tr><th>分数</th><th>种子</th><th>文明</th><th>批次</th></tr>` +
-    t.top.map(x => `<tr class="r" data-trun="${esc(x.run)}" data-ttag="${esc(x.tag)}"><td class="num">${x.score}</td><td class="seed">${esc(x.map_seed)} / ${esc(x.game_seed)}</td><td>${esc(x.civ_zh || "")}</td><td class="muted">${esc(x.run)}</td></tr>`).join("") + "</table></details>";
+  if (t.top && t.top.length) h += `<details><summary>通过的图（按分数，前 ${t.top.length} 张）</summary><table class="rows"><tr><th>分数</th><th>游戏种子 / 地图种子</th><th>文明</th><th>批次</th></tr>` +
+    t.top.map(x => `<tr class="r" data-trun="${esc(x.run)}" data-ttag="${esc(x.tag)}"><td class="num">${x.score}</td><td class="seed">${esc(x.game_seed)} / ${esc(x.map_seed)}</td><td>${esc(x.civ_zh || "")}</td><td class="muted">${esc(x.run)}</td></tr>`).join("") + "</table></details>";
   $("#trial-out").innerHTML = h;
 }
 $("#trial-out").addEventListener("click", e => { const tr = e.target.closest("[data-trun]"); if (tr) openDetail(tr.dataset.trun, tr.dataset.ttag); });
@@ -632,12 +645,47 @@ $("#r-opts").addEventListener("change", e => {
 });
 $("#r-opts-reset").addEventListener("click", () => { OPTS = {}; renderOpts(false); });
 $("#r-script").addEventListener("change", () => renderOpts());
+// ---- game modes that change the map (META.game_modes, mapgen/gamemodes.py; vanilla profile only)
+// MODES = selected keys; null = not chosen yet (use META.game_modes.default: the modes the last game had)
+let MODES = null;
+function modeList() { return (META && META.game_modes && META.game_modes.offered) || []; }
+function curModes() {
+  const offered = modeList();
+  const keys = MODES === null ? ((META && META.game_modes && META.game_modes.default) || []) : MODES;
+  return keys.filter(k => offered.some(m => m.key === k && m.available));
+}
+function renderModes() {
+  const g = (META && META.game_modes) || {}, list = modeList();
+  $("#r-modes-box").classList.toggle("hidden", !list.length);
+  if (!list.length) return;
+  const cur = curModes();
+  $("#r-modes").innerHTML = list.map(m => `<div><label title="${esc(m.effect_zh)}"><input type="checkbox" data-mode="${esc(m.key)}"
+      ${cur.includes(m.key) ? "checked" : ""} ${m.available ? "" : "disabled"}> ${esc(m.label)}</label>
+      ${m.verified ? "" : `<span class="opttag">${OPT_NOTE}</span>`} <span class="muted">${esc(m.effect_zh)}${m.in_db ? "（上一局开了）" : ""}</span>
+      ${m.problem ? `<div class="warn">${esc(m.problem)}</div>` : ""}</div>`).join("");
+  const others = (g.others || []).map(m => m.zh);
+  $("#r-modes-other").textContent = others.length ? `其他模式（${others.join("、")}）不影响地图，开不开都一样，这里不用选。` : "";
+  const names = list.filter(m => cur.includes(m.key)).map(m => m.zh);
+  $("#r-modes-sum").innerHTML = names.length ? `已选：${esc(names.join("、"))}` : "不开";
+}
+$("#r-modes").addEventListener("change", e => {
+  const k = e.target.dataset.mode; if (!k) return;
+  const cur = curModes().filter(x => x !== k);
+  if (e.target.checked) cur.push(k);
+  MODES = modeList().map(m => m.key).filter(x => cur.includes(x));
+  renderModes(); scheduleCheck();
+});
 function readRequest() {
   const mode = ($("input[name=seedmode]:checked") || {}).value || "random";
   return {script: $("#r-script").value, size: $("#r-size").value, majors: $("#r-majors").value, city_states: $("#r-cs").value,
-          human: LEADER, workers: $("#r-workers").value, map_options: Object.assign({}, OPTS),
-          seeds: {mode, count: $("#r-count").value, map_seed: $("#r-mapseed").value, pairs_text: $("#r-pairs").value},
+          human: LEADER, workers: $("#r-workers").value, map_options: Object.assign({}, OPTS), game_modes: curModes(),
+          seeds: {mode, count: $("#r-count").value, map_seed: $("#r-mapseed").value, pairs_text: $("#r-pairs").value, pairs_order: "game_map"},
           filter: readFilter()};
+}
+// seed list of a saved request, game seed first; requests saved before 0.5.0 had the map seed first
+function gameFirst(s) {
+  const t = s.pairs_text || "";
+  return s.pairs_order === "game_map" ? t : t.replace(/^([ \t]*)(-?\d+)([ \t,，]+)(-?\d+)/gm, "$1$4$3$2");
 }
 function applyRequest(r) {
   if (!r) return;
@@ -647,10 +695,12 @@ function applyRequest(r) {
   LEADER = r.human || "";
   OPTS = Object.assign({}, r.map_options || {});
   if (META) renderOpts();
+  MODES = Array.isArray(r.game_modes) ? r.game_modes.slice() : null;   // older saved requests: the last game's modes
+  if (META) renderModes();
   $("#r-workers").value = r.workers || (ENV ? ENV.workers : 2);
   const s = r.seeds || {};
   $$("input[name=seedmode]").forEach(x => x.checked = x.value === (s.mode || "random"));
-  $("#r-count").value = s.count || 20; $("#r-mapseed").value = s.map_seed ?? ""; $("#r-pairs").value = s.pairs_text || "";
+  $("#r-count").value = s.count || 20; $("#r-mapseed").value = s.map_seed ?? ""; $("#r-pairs").value = gameFirst(s);
   const f = r.filter || {};
   RULES = rowsFromSpec(f.rules || []);
   KEYCS = uniq(f.key_city_states);   // older saves may hold one city state several times
@@ -692,6 +742,51 @@ $("#preset-del").addEventListener("click", async () => {
   if (!confirm("删除预设“" + name + "”？")) return;
   const j = await api("/api/presets", {name, delete: true}); META.presets = j.presets; renderPresets(); setMsg($("#preset-msg"), "已删除", true);
 });
+// ------------------------------------------------------------------ the game's saved configurations (.Civ6Cfg)
+async function loadConfigs() {
+  const sel = $("#cfg-sel"), keep = sel.value;
+  try {
+    const j = await api("/api/gamecfg");
+    sel.innerHTML = j.items.map(c => `<option value="${esc(c.id)}" ${c.error ? "disabled" : ""}>${esc([c.name, c.error || [c.map, c.size].filter(Boolean).join(" "),
+      c.folder + (c.auto ? "·自动保存" : ""), c.time].join("　"))}</option>`).join("") || `<option value="" disabled>（没有保存过配置）</option>`;
+    sel.value = keep;
+    setMsg($("#cfg-msg"), !j.found ? "没有找到游戏的 Saves 文件夹，可以用“选择文件”" : j.more ? `只列出最近的 ${j.items.length} 份，还有 ${j.more} 份可以用“选择文件”` : "", j.found);
+  } catch (e) { setMsg($("#cfg-msg"), e.message, false); }
+}
+async function importConfig(body, name) {
+  const b = $("#cfg-load"); b.disabled = true;
+  try {
+    const j = await api("/api/gamecfg", body);
+    const r = Object.assign(readRequest(), j.request);      // everything the file does not give stays as it is
+    const seeds = $("#cfg-seeds").checked;
+    if (seeds && j.seeds) r.seeds = Object.assign({}, r.seeds, {mode: "list", pairs_text: j.seeds.game + " " + j.seeds.map, pairs_order: "game_map"});
+    applyRequest(r);
+    const li = (t, a) => a.length ? `<div>${t}</div><ul>${a.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+    const left = j.left.concat(seeds && !j.seeds ? ["种子：配置里没有读到"] : []);
+    $("#cfg-out").innerHTML = `<div class="cfgout"><div><b>${esc(name)}</b>：${esc(j.summary.concat(seeds && j.seeds ? ["种子一对"] : []).join("、"))}</div>` +
+      li("没有带入：", left) + li("模组和现在启用的不同（刷图按现在启用的算）：", j.mods) + "</div>";
+    setMsg($("#cfg-msg"), "已导入", true);
+  } catch (e) { $("#cfg-out").innerHTML = ""; setMsg($("#cfg-msg"), e.message, false); }
+  finally { b.disabled = false; }
+}
+$("#cfg-box").addEventListener("toggle", () => { if ($("#cfg-box").open) loadConfigs(); });
+$("#cfg-refresh").addEventListener("click", loadConfigs);
+$("#cfg-load").addEventListener("click", () => {
+  const o = $("#cfg-sel").selectedOptions[0];
+  if (!o || !o.value) return setMsg($("#cfg-msg"), "请先在列表里选一份配置", false);
+  importConfig({id: o.value}, o.textContent.split("　")[0]);
+});
+$("#cfg-sel").addEventListener("dblclick", e => { if (e.target.value) $("#cfg-load").click(); });
+$("#cfg-pick").addEventListener("click", () => $("#cfg-file").click());
+$("#cfg-file").addEventListener("change", () => {
+  const f = $("#cfg-file").files[0]; if (!f) return;
+  $("#cfg-file").value = "";                                // the same file can be picked again
+  if (f.size > 2 * 1024 * 1024) return setMsg($("#cfg-msg"), "文件太大（超过 2 MB），不像是游戏配置", false);
+  const rd = new FileReader();
+  rd.onload = () => importConfig({data: String(rd.result).split(",")[1] || ""}, f.name.replace(/\.Civ6Cfg$/i, ""));
+  rd.onerror = () => setMsg($("#cfg-msg"), "读不了这个文件", false);
+  rd.readAsDataURL(f);
+});
 $("#run-start").addEventListener("click", async () => {
   const b = $("#run-start"); b.disabled = true;
   try { const j = await api("/api/runs", {request: readRequest()}); setMsg($("#run-msg"), "已开始：" + j.id, true); CUR = j.id; showTab("runs"); }
@@ -705,7 +800,7 @@ const STATUS_ZH = {running: "运行中", done: "已完成", stopped: "已停止"
 async function loadRuns() {
   const j = await api("/api/runs");
   const sel = $("#run-sel");
-  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${r.map_options_text ? "[高级设置] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
+  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${r.map_options_text ? "[高级设置] " : ""}${r.game_modes_text ? "[游戏模式] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
     "<option value=''>（还没有批次）</option>";
   if (!CUR && j.runs.length) CUR = j.runs[0].id;
   if (CUR) sel.value = CUR;
@@ -732,10 +827,12 @@ async function pollRun(reset) {
   const opt = $("#run-sel").selectedOptions[0];   // keep the picker label in step with the live progress
   if (opt && opt.value === id) opt.textContent = opt.textContent.replace(/ · \d+\/\d+ · 通过 \d+ · [^·]+$/, ` · ${p.done}/${p.total} · 通过 ${p.passed} · ${STATUS_ZH[r.status] || r.status}`);
   $("#run-exp").innerHTML = r.experimental ? `<div class="profile exp"><b>原版模式（风云变幻，没有启用和而不同）</b><span class="exptag">${EXP_NOTE}</span>
-    这一批图还没有和实机逐格对比过，可能和游戏里不一样，开局前请自己确认。</div>` : "";
+    原版模式已和实机逐格对比过 2 局（大陆、小），完全一致；其他地图和尺寸还没有对比过。</div>` : "";
   $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}${r.experimental ? `<span class="exptag">原版·试验性</span>` : ""}${r.map_options_text ? `<span class="opttag">高级设置·${OPT_NOTE}</span>` : ""}</div>
     ${r.map_options_text ? `<div class="profile exp"><b>高级设置（非默认）：${esc(r.map_options_text)}</b> <span class="opttag">${OPT_NOTE}</span>
       开局时在游戏的“高级设置”里设成一样。默认设置已和实机逐格对比过，非默认设置还没有，地图可能和游戏里不同。</div>` : ""}
+    ${r.game_modes_text ? `<div class="profile exp"><b>游戏模式：${esc(r.game_modes_text)}</b>
+      开局时在游戏设置里勾选同样的模式。</div>` : ""}
     <div class="muted">条件：${esc(r.filter_text || "-")}</div>`;
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;
@@ -802,7 +899,7 @@ $("#run-prog").addEventListener("click", e => {
 });
 function showErr(tag) {
   const r = ROWS.find(x => x.tag === tag); if (!r) return;
-  $("#errdlg-title").textContent = `出错：地图种子 ${r.map_seed} / 游戏种子 ${r.game_seed}`;
+  $("#errdlg-title").textContent = `出错：游戏种子 ${r.game_seed} / 地图种子 ${r.map_seed}`;
   $("#errdlg-text").textContent = r.error || "（没有错误信息）";
   $("#errdlg").classList.remove("hidden");
 }
@@ -826,7 +923,7 @@ function timingText(r, p) {
     (np ? `平均每张通过的图 ${ab}<b>${fmtDur(wall / np)}</b>（通过率 ${(100 * np / t.length).toFixed(1)}%）` : "还没有通过的图") + `</span>`;
 }
 const COLS = [
-  ["#", null], ["结果", "status"], ["分数", "score"], ["地图种子 / 游戏种子", "map_seed"], ["文明（领袖）", "civ_zh"],
+  ["#", null], ["结果", "status"], ["分数", "score"], ["游戏种子 / 地图种子", "game_seed"], ["文明（领袖）", "civ_zh"],
   ["关键城邦（环）", "key"], ["异大陆", "foreign"], ["海", "sea"], ["深海", "ocean"], ["沿海", "coastal"], ["河", "river"], ["淡水", "fresh_water"],
   ["3环锤", "r3_prod"], ["3环粮", "r3_food"], ["最近文明", "nearest_major"], ["9环奢侈", "lux_types_r9"], ["9环村庄", "goody_r9"],
   ["淡水格", "fresh"], ["山脉格", "mtn"], ["行业（可开种数）", "ind"], ["自然奇观", "nw"], ["战略（格）", "strat"], ["未通过原因", "fails"], ["耗时", "seconds"],
@@ -856,7 +953,7 @@ function val(r, k) {
   const m = r.metrics || {};
   if (k === "status") return {pass: 0, fail: 1, skipped: 2, error: 3}[r.status] ?? 4;
   if (k === "score") return r.score ?? -1e9;
-  if (k === "map_seed" || k === "civ_zh" || k === "seconds") return r[k];
+  if (k === "game_seed" || k === "civ_zh" || k === "seconds") return r[k];
   if (k === "fails") return (r.fails || []).length;
   if (k.startsWith("rule:")) { const e = ruleOf(r, k.slice(5)); return e ? (e[2] == null ? -1e9 : e[2]) : -2e9; }
   if (k === "key") return m.nearest_key_cs ?? 999;
@@ -883,14 +980,14 @@ function renderRows() {
   const th = cols.slice(0, fi).map(thc).join("") + rc.map(c => thc([c.label, "rule:" + c.id, (RSTATS.texts || {})[c.id] || ""])).join("") + cols.slice(fi).map(thc).join("");
   const body = rows.map((r, i) => {
     const m = r.metrics || {};
-    const pair = `${r.map_seed} ${r.game_seed}`;
+    const pair = `${r.game_seed} ${r.map_seed}`;
     const st = {pass: '<span class="ok">通过</span>', fail: '<span class="bad">未通过</span>', skipped: '<span class="muted">跳过</span>', error: '<span class="bad errlink" title="点击查看完整错误信息">出错</span>'}[r.status] || esc(r.status);
     const keys = (m.key_cs || []).map(x => `${x[0]}${x[1]}${x[2] ? "" : "海"}`).join("，") || "-";
     const reason = r.status === "skipped" ? r.reason : r.status === "error" ? (r.error_head || r.error) : (r.fails || []).join("；");
     const clickable = r.status === "pass" || r.status === "fail";
     return `<tr class="${clickable ? "r" : r.status === "error" ? "e" : ""} ${r.status}" data-tag="${esc(r.tag)}"${r.status === "error" ? ' title="点击查看完整错误信息"' : ""}>
       <td class="num">${i + 1}</td><td>${st}</td><td class="num">${dash(r.score)}</td>
-      <td class="seed">${clickable ? `<button class="star${FAVKEYS.has(CUR + "/" + r.tag) ? " on" : ""}" data-star="${esc(r.tag)}" title="收藏">${FAVKEYS.has(CUR + "/" + r.tag) ? "★" : "☆"}</button> ` : ""}${esc(r.map_seed)} / ${esc(r.game_seed)} <button class="copy" data-copy="${esc(pair)}" title="复制“地图种子 游戏种子”">复制</button></td>
+      <td class="seed">${clickable ? `<button class="star${FAVKEYS.has(CUR + "/" + r.tag) ? " on" : ""}" data-star="${esc(r.tag)}" title="收藏">${FAVKEYS.has(CUR + "/" + r.tag) ? "★" : "☆"}</button> ` : ""}${esc(r.game_seed)} / ${esc(r.map_seed)} <button class="copy" data-copy="${esc(pair)}" title="复制“游戏种子 地图种子”">复制</button></td>
       <td>${esc(r.civ_zh || "-")}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</td><td>${esc(keys)}</td>
       <td class="num">${dash(m.foreign)}</td><td class="num">${dash(m.sea)}</td><td class="num">${dash(m.ocean)}</td>
       <td>${yn(m.coastal)}</td><td>${yn(m.river)}</td><td>${yn(m.fresh_water)}</td>
@@ -932,7 +1029,7 @@ function openReport(url, tag, title) {
   const w = window.open(url, "_blank");            // own tab, the dashboard stays as it is
   if (w) { try { w.opener = null; } catch (_) {} return; }
   // pop-up blocked (e.g. after a long regeneration): fall back to the in-page overlay
-  $("#detail-title").textContent = (title || "地图详情 ") + tag.replace("m", "地图种子 ").replace("_g", " · 游戏种子 ") + "（首次打开需几秒生成）";
+  $("#detail-title").textContent = (title || "地图详情 ") + tag.replace(/^m(-?\d+)_g(-?\d+)$/, "游戏种子 $2 · 地图种子 $1") + "（首次打开需几秒生成）";
   $("#detail-open").href = url;
   $("#detail-frame").src = url;
   $("#detail").classList.remove("hidden");
@@ -989,13 +1086,14 @@ function favMetrics(r) {
 function renderFavs() {
   const q = $("#fav-q").value.trim().toLowerCase();
   const list = FAVS.filter(f => !q || JSON.stringify([f.note, f.tags, f.setup, f.result && f.result.civ_zh]).toLowerCase().includes(q));
-  $("#fav-list").innerHTML = list.length ? `<tr><th><input type="checkbox" id="fav-all"></th><th>种子</th><th>地图</th><th>领袖 / 文明</th><th>模组适配</th><th>主要指标</th><th>备注 / 标签</th><th>收藏时间</th><th></th></tr>` + list.map(f => {
-    const s = f.setup, r = f.result || {}, pair = `${s.map_seed} ${s.game_seed}`;
-    const fp = f.fp_match === false ? `<div class="bad" title="收藏时的模组组合 / 游戏版本指纹 ${esc(f.fingerprint)} ≠ 本机 ${esc(FAVFP)}">⚠ 模组组合不同，重新生成可能不一样</div>` : "";
+  $("#fav-list").innerHTML = list.length ? `<tr><th><input type="checkbox" id="fav-all"></th><th>游戏种子 / 地图种子</th><th>地图</th><th>领袖 / 文明</th><th>模组适配</th><th>主要指标</th><th>备注 / 标签</th><th>收藏时间</th><th></th></tr>` + list.map(f => {
+    const s = f.setup, r = f.result || {}, pair = `${s.game_seed} ${s.map_seed}`;
+    const fp = f.map_fp_match === false ? `<div class="bad" title="收藏时的地图指纹 ${esc(f.map_fp)}，本机 ${esc(f.map_fp_local)}">⚠ ${esc(f.map_fp_text)}</div>` :
+      f.map_fp_match == null && f.fp_match === false ? `<div class="bad" title="收藏时的模组组合 / 游戏版本指纹 ${esc(f.fingerprint)} ≠ 本机 ${esc(FAVFP)}">⚠ 模组组合不同，重新生成可能不一样</div>` : "";
     return `<tr data-fid="${esc(f.id)}"><td><input type="checkbox" data-fsel="${esc(f.id)}" ${FAVSEL.has(f.id) ? "checked" : ""}></td>
-      <td class="seed">${esc(s.map_seed)} / ${esc(s.game_seed)} <button class="copy" data-copy="${esc(pair)}">复制</button><br>
+      <td class="seed">${esc(s.game_seed)} / ${esc(s.map_seed)} <button class="copy" data-copy="${esc(pair)}">复制</button><br>
         <button class="sharebtn" data-share="${esc(f.share)}" title="${esc(f.share)}">复制分享码</button></td>
-      <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span>${f.map_options_text ? `<br><span title="${OPT_NOTE}">高级设置：${esc(f.map_options_text)}</span> <span class="opttag">${OPT_NOTE}</span>` : ""}</td>
+      <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span>${f.map_options_text ? `<br><span title="${OPT_NOTE}">高级设置：${esc(f.map_options_text)}</span> <span class="opttag">${OPT_NOTE}</span>` : ""}${f.game_modes_text ? `<br>游戏模式：${esc(f.game_modes_text)}` : ""}</td>
       <td>${esc(s.human_zh || (s.human ? s.human : "随机"))}${r.civ_zh ? `<br><span class="muted">${esc(r.civ_zh)}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</span>` : ""}</td>
       <td>${esc(MODS_ZH(s.post_mods))}</td>
       <td class="fm">${esc(favMetrics(r)) || '<span class="muted">（分享码导入，打开报告后可见）</span>'}${fp}${f.filter_text ? `<details><summary class="muted">当时的条件</summary>${esc(f.filter_text)}</details>` : ""}</td>
@@ -1102,7 +1200,7 @@ async function loadCaptures() {
       r.state === "error" ? `<span class="bad">出错</span>` : r.state === "interrupted" ? '<span class="muted">已中断</span>' :
       r.all_equal ? `<span class="ok">全部一致</span> <span class="muted">${esc(r.finished || "")}</span>` : `<span class="bad">第一个不一致：${esc(r.first)}</span> <span class="muted">${esc(r.finished || "")}</span>`;
     return `<tr><td><a href="#val" data-vs="${esc(c.name)}">${esc(c.name)}</a></td>
-      <td>${c.args_error ? `<span class="bad">${esc(c.args_error)}</span>` : esc(`${a.script} · ${a.size} · 地图 ${a.seed} · 游戏 ${a["game-seed"]}`)}</td>
+      <td>${c.args_error ? `<span class="bad">${esc(c.args_error)}</span>` : esc(`${a.script} · ${a.size} · 游戏 ${a["game-seed"]} · 地图 ${a.seed}`)}</td>
       <td>${esc(c.mtime)}</td><td>${res}</td>
       <td><button data-val="${esc(c.name)}" ${c.args_error || (r && r.state === "running") ? "disabled" : ""}>一键验证</button></td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted">采集目录（${esc(j.captures_dir)}）里还没有采集</td></tr>`);

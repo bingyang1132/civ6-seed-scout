@@ -28,6 +28,8 @@ if _ENGINE_PKG not in sys.path:
     sys.path.append(_ENGINE_PKG)
 import env as engine_env  # noqa: E402
 import lastgame  # noqa: E402  (mapgen/app/lastgame.py: the last game's mod set from Modding.log)
+import mapfp  # noqa: E402  (mapgen/app/mapfp.py: map fingerprint)
+import gamemodes  # noqa: E402  (mapgen/gamemodes.py: game modes a cached gameplay DB shows)
 
 _reg_value = engine_env._reg_value
 documents_dir = engine_env.documents_dir
@@ -204,9 +206,11 @@ def hid_math_random(hid_dir):
 
 def hid_version_check(hid_dir, version):
     """-> {"version", "verified": [...], "status": "verified" | "newer" | "older" | "unknown", "math_random": n,
-    "notes": [Chinese warnings]}. Only evidence-based notes: a version never compared with real games, and map
-    scripts that still use math.random (the old copied-seed problem)."""
-    out = {"version": version, "verified": list(HID_VERIFIED), "status": "unknown", "math_random": 0, "notes": []}
+    "version_note": text, "notes": [Chinese warnings]}. The version number is only a hint (builds with the same number
+    differ): version_note is shown next to the map fingerprint (mapfp.py) when that one is not a compared one. notes
+    = reminders: map scripts that still use math.random (the old copied-seed problem)."""
+    out = {"version": version, "verified": list(HID_VERIFIED), "status": "unknown", "math_random": 0,
+           "version_note": "", "notes": []}
     if not hid_dir:
         return out
     vt, known = version_tuple(version), [version_tuple(v) for v in HID_VERIFIED]
@@ -215,12 +219,10 @@ def hid_version_check(hid_dir, version):
             out["status"] = "verified"
         elif all(_vcmp(vt, k) > 0 for k in known):
             out["status"] = "newer"
-            out["notes"].append("未验证过的和而不同版本 %s（刷图器只与 %s 版逐格对比过）：结果可能与游戏不一致。"
-                                % (version, "、".join(HID_VERIFIED)))
+            out["version_note"] = "版本 %s 比对比过的 %s 新" % (version, "、".join(HID_VERIFIED))
         else:
             out["status"] = "older"
-            out["notes"].append("和而不同版本 %s 比刷图器验证过的 %s 旧：结果可能与游戏不一致。请把和而不同更新到最新版。"
-                                % (version, "、".join(HID_VERIFIED)))
+            out["version_note"] = "版本 %s 比对比过的 %s 旧，建议更新到最新版" % (version, "、".join(HID_VERIFIED))
     out["math_random"] = n = hid_math_random(hid_dir)
     if n:
         out["notes"].append("这份和而不同是旧版本：它的地图脚本里还有 %d 处 math.random（不受地图种子控制），"
@@ -481,6 +483,21 @@ def enabled_mods(mods_sqlite):
     return {"group": g[1], "mods": [{"id": r[0].strip("{}").lower(), "name": _clean_name(r[1]), "path": r[2]} for r in rows]}
 
 
+def dlc_mod_ids(mods_sqlite):
+    """Ids of the game's own DLC packs in the mod manager's list (read-only): always on, never items of a mod group,
+    while the game's saved configurations do list them."""
+    try:
+        con = engine_env.connect_ro(mods_sqlite)
+        try:
+            return {r[0].strip("{}").lower() for r in con.execute(
+                "select m.ModId from Mods m join ScannedFiles s on s.ScannedFileRowId=m.ScannedFileRowId "
+                "where replace(s.Path, '\\', '/') like '%../DLC/%'") if r[0]}
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return set()
+
+
 def _clean_name(s):
     return re.sub(r"\[[A-Z_]+\]", "", s or "").strip()
 
@@ -498,7 +515,10 @@ def load_postpass_registry(engine_dir):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         keep = ("key", "name", "guid", "workshop_id", "note")
-        out["supported"] = [{k: str(e[k]) for k in keep if e.get(k) is not None} for e in getattr(mod, "POSTPASS_MODS", [])]
+        lists = ("scripts", "includes", "hid_before")       # for the map fingerprint (mapfp.py)
+        out["supported"] = [dict({k: str(e[k]) for k in keep if e.get(k) is not None},
+                                 **{k: [str(x) for x in e[k]] for k in lists if e.get(k)})
+                            for e in getattr(mod, "POSTPASS_MODS", [])]
         out["unsupported"] = [{k: str(e[k]) for k in keep if e.get(k) is not None}
                               for e in getattr(mod, "KNOWN_UNSUPPORTED", [])]
         if out["supported"] or out["unsupported"]:
@@ -709,7 +729,7 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
                             "现在不能刷图。请启用和而不同开一局（到第一回合即可），再回来点刷新。")
     else:
         warnings.append("当前是原版模式（%s）：使用游戏自带的风云变幻地图脚本和原版数据。原版模式是试验性的，"
-                        "还没有和实机逐格对比过，生成的图可能和游戏里不一样。" % why)
+                        "已和实机逐格对比过 2 局（大陆、小），完全一致；其他地图和尺寸还没有对比过。" % why)
         if saved:
             warnings.append("游戏当前的缓存数据库不是原版风云变幻的一局（游戏停在主菜单，或最近一局启用了和而不同），已改用上次保存的"
                             "原版数据（来自 %s 的一局）。如果之后改过模组组合，请用新组合开一局（到第一回合即可）再回来刷新。"
@@ -718,6 +738,9 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
             warnings.append("游戏当前的缓存数据库不是原版风云变幻的一局（游戏停在主菜单，或最近一局启用了和而不同），也没有保存过"
                             "原版数据：现在不能刷图。请在不启用和而不同的情况下（用现在的模组组合）选“风云变幻”规则开一局"
                             "（到第一回合即可），再回来点刷新。")
+    info["game_modes"] = game_modes_info(eff["gameplay_db"][0], profile, eff["game_dir"][0])
+    if info["game_modes"]["note"]:
+        warnings.append(info["game_modes"]["note"])
     info["mods_sqlite_mtime"] = _fmt(t_mods)
     info["enabled_group"] = en["group"] if en else None
     info["enabled_mod_count"] = len(en["mods"]) if en else None
@@ -735,11 +758,65 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
     reg = load_postpass_registry(eff["engine_dir"][0])
     info["registry_error"] = reg["error"]
     info["map_mods"] = map_mod_status(reg, eff["workshop_dir"][0], eff["mods_dir"][0], en)
+    info["map_fp"] = map_fingerprint(eff, info, profile, reg, saved)
+    # one "start a game" reminder is enough
+    warnings.extend(w for w in info["map_fp"]["warnings"]
+                    if not (info["map_fp"]["state"] == "stale" and "gameplay_db" in stale and w == info["map_fp"]["warnings"][0]))
     info["engine_builtin"] = engine_builtin_paths(eff["engine_dir"][0])
     for k in ("game_dir", "mods_dir", "gameplay_db"):
         if not fields[k]["ok"]:
             warnings.append("%s 未找到，请手动填写。" % FIELD_LABELS[k])
     return {"fields": fields, "info": info, "warnings": warnings}
+
+
+def map_fingerprint(eff, info, profile, reg, saved):
+    """mapfp.check for the paths in use. Reminders only: a failure here must not stop anything."""
+    try:
+        g, src = eff["gameplay_db"]
+        # when the game wrote the data: the live cache file's time, or that of the game a kept copy came from; a DB set
+        # by hand is trusted
+        t = None
+        if src == "saved" and saved:
+            try:
+                t = time.mktime(time.strptime(saved["source_mtime"], "%Y-%m-%d %H:%M:%S"))
+            except (TypeError, ValueError):
+                t = None
+        elif src != "manual" and g:
+            t = _mtime(g)
+        en = info.get("enabled_mod_ids")
+        r = mapfp.check(profile, eff["game_dir"][0], info["hid_dir"] if profile == "hid" else "", eff["mods_dir"][0],
+                        eff["workshop_dir"][0], g, reg["supported"], None if en is None else {x.lower() for x in en}, t)
+        note = (info.get("hid_check") or {}).get("version_note")
+        if profile == "hid" and note and r["state"] == "unverified":
+            r["text"] += "（%s）" % note
+        return r
+    except Exception as e:  # noqa: BLE001
+        return {"profile": profile, "maps": None, "post": {}, "data": None, "auto": [], "id": None, "state": "unknown",
+                "verified": False, "text": "没能算出地图指纹（%s）" % type(e).__name__, "warnings": [], "newer": [],
+                "unregistered": []}
+
+
+def game_modes_info(gameplay_db, profile, game_dir):
+    """Game modes the game behind the gameplay DB in use had on (as far as its data shows them: each mode adds its own
+    rows), for 设置 → 环境检测. In the HD profile the map-affecting ones are ignored when generating."""
+    try:
+        have = gamemodes.detect(gameplay_db) if gameplay_db else {}
+    except Exception:  # noqa: BLE001
+        have = {}
+    on = [m for m in gamemodes.MODES if have.get(m["key"])]
+    out = {"in_db": [m["key"] for m in on],
+           "text": "、".join(m["zh"] + ("" if m["affects_map"] else "（不影响地图）") for m in on) or "无",
+           "map": [m["key"] for m in on if m["affects_map"]], "note": "", "unavailable": ""}
+    if profile != "vanilla" and out["map"]:
+        out["note"] = ("上一局开了%s：和而不同模式不支持游戏模式，刷图时按关闭处理（从内存里的数据副本去掉这些模式的内容，"
+                       "不改游戏的缓存文件）。" % gamemodes.describe(out["map"]))
+    elif profile == "vanilla":
+        miss = [m for m in gamemodes.map_modes("vanilla")
+                if not have.get(m["key"]) and gamemodes.missing_files(m, game_dir)]
+        if miss:
+            out["unavailable"] = "这台电脑上不能刷带%s的图：%s" % (
+                "、".join(m["zh"] for m in miss), "；".join(gamemodes.unavailable_text(m) for m in miss))
+    return out
 
 
 def engine_builtin_paths(engine_dir):
