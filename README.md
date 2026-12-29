@@ -15,7 +15,7 @@
 
 - 批量刷图：选地图脚本（千河 Rivers、大草原 Great_Steppe 等）、尺寸、你的领袖、种子范围、并行数。
 - 从游戏配置导入：读取你在游戏设置页保存的配置，自动填好地图、尺寸、领袖等设置，可以选择带上种子。
-- 地图高级设置：世界纪元、温度、降雨量、海平面、资源、启动位置，按地图脚本提供，与游戏“高级设置”一致（非默认设置的图尚未与实机对比）。
+- 地图高级设置：世界纪元、温度、降雨量、海平面、资源、启动位置，按地图脚本提供，与游戏“高级设置”一致（非默认设置已用游戏核心离线对比）。
 - 游戏模式（原版环境）：天启、秘密结社会改变地图，勾选后按这个模式生成。
 - 地图指纹：判断两台电脑、两个和而不同版本刷出的图会不会一样。
 - 关键城邦一定出现：选上的城邦刷出的每张图都一定有，拿到种子按默认设置开局即可，不用在游戏里设城邦。
@@ -55,7 +55,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.5.0       # 打包 dist\Civ6SeedScout-0.5.0-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.5.1       # 打包 dist\Civ6SeedScout-0.5.1-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`

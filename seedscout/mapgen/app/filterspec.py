@@ -502,6 +502,9 @@ def rule_hint(rule, ctx):
         n, pool = ctx.get("city_states") or 0, max(1, ctx.get("cs_pool") or 1)
         keys = set(ctx.get("key_city_states") or [])
         named = set(s.get("types") or [])
+        gone = named & (ctx.get("cs_excluded") or set())
+        if gone:
+            notes.append(("warn", "指定的城邦里有 %d 个已经在上面排除，每张图都没有" % len(gone)))
         if s.get("key"):
             named |= keys
         cats = set(s.get("categories") or [])
@@ -511,15 +514,15 @@ def rule_hint(rule, ctx):
         rest_n, rest_pool = max(0, n - k), max(1, pool - k)
         if named:
             sure = [c for c in named & keys if in_cat(c)]
-            other = [c for c in named - keys if in_cat(c)]
+            other = [c for c in named - keys - gone if in_cat(c)]
             exp = len(sure) + rest_n * len(other) / rest_pool
             if cats and not cat_of:
                 exp *= sum((ctx.get("cs_cat_frac") or {}).get(c, 0) for c in cats) or 0
             if named & keys:
                 notes.append(("info", "关键城邦每张图都有（刷图时已丢掉缺关键城邦的种子）"))
-            if named - keys:
+            if named - keys - gone:
                 notes.append(("info", "每局随机 %d 个城邦（共 %d 种）：指定的非关键城邦出现在本局的概率约 %d%%" % (
-                    n, pool, round(100 * min(1.0, rest_n * len(named - keys) / rest_pool)))))
+                    n, pool, round(100 * min(1.0, rest_n * len(named - keys - gone) / rest_pool)))))
         elif cats:
             frac = sum((ctx.get("cs_cat_frac") or {}).get(c, 0) for c in cats) or 0
             if cat_of and keys:
@@ -552,9 +555,12 @@ def rule_hint(rule, ctx):
     return {"p": p, "notes": notes}
 
 
-def hint_context(lists, size, majors=None, city_states=None, key_city_states=()):
+def hint_context(lists, size, majors=None, city_states=None, key_city_states=(), excluded=()):
     ms = (lists.get("map_sizes") or {}).get(size) or {"W": 84, "H": 54, "natural_wonders": 5}
     cs = lists.get("city_states") or []
+    if excluded:        # city states that no game of the batch has
+        cs = [e for e in cs if e.get("key") not in excluded]
+        city_states = min(12 if city_states is None else city_states, len(cs))
     cats = {}
     for e in cs:
         cats[e.get("cat")] = cats.get(e.get("cat"), 0) + 1
@@ -563,7 +569,7 @@ def hint_context(lists, size, majors=None, city_states=None, key_city_states=())
             "city_states": city_states if city_states is not None else 12, "cs_pool": len(cs) or 1,
             "cs_cat_frac": {k: v / max(1, len(cs)) for k, v in cats.items()},
             "cs_cat": {e.get("key"): e.get("cat") for e in cs if isinstance(e, dict) and e.get("key")},
-            "key_city_states": list(key_city_states)}
+            "key_city_states": list(key_city_states), "cs_excluded": set(excluded)}
 
 
 def hints(spec, ctx):

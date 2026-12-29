@@ -84,7 +84,9 @@ def meta(profile="hid"):
                        [{"file": "Continents.lua", "script": "XP2:Continents.lua", "zh": "大陆", "options": OPT}],
             "scripts_unsupported": [{"file": "Mirror.lua", "zh": "镜像", "reason": "尺寸固定"}],
             "sizes": [{"type": "MAPSIZE_HUGE", "zh": "巨大", "majors": 12, "city_states": 24}],
-            "leaders": [{"leader": "LEADER_TRAJAN", "leader_zh": "图拉真", "civ_zh": "罗马"}],
+            "leaders": [{"leader": l, "leader_zh": z, "civ_zh": c, "leader_group": l, "civ_group": c} for l, z, c in (
+                ("LEADER_TRAJAN", "图拉真", "罗马"), ("LEADER_CAESAR", "恺撒", "罗马"), ("LEADER_KUPE", "库佩", "毛利"),
+                ("LEADER_SHAKA", "恰卡", "祖鲁"))],
             "city_states": [{"civ": "CIVILIZATION_ZANZIBAR", "zh": "桑给巴尔"}],
             "game_modes": {"offered": [] if hid else [{"key": "apocalypse", "available": True, "problem": ""},
                                                       {"key": "secret_societies", "available": False, "problem": "缺 DLC"}]}}
@@ -101,7 +103,7 @@ class ParseTest(unittest.TestCase):
     def test_facts(self):
         x = G.read(config())
         self.assertEqual((x["script"], x["map_name"], x["majors"], x["city_states"]), ("Rivers.lua", "千河", 3, 24))
-        self.assertEqual((x["leader"], x["ai_leaders"], x["humans"]), ("LEADER_TRAJAN", 0, 0))
+        self.assertEqual((x["leader"], x["ai_leaders"], x["humans"]), ("LEADER_TRAJAN", [None, None], 0))
         self.assertEqual((x["game_seed"], x["map_seed"], x["modes"]), (-593445348, -593445347, ["heroes"]))
         self.assertEqual(G.read(config({"MAP_SCRIPT": Text16("Maps/千河.lua")}))["script"], "千河.lua")
 
@@ -148,7 +150,8 @@ class MappingTest(unittest.TestCase):
     def test_full(self):
         r = convert()
         self.assertEqual(r["request"], {"script": "MOD:Rivers.lua", "size": "MAPSIZE_HUGE", "majors": 3, "city_states": 24,
-                                        "human": "LEADER_TRAJAN", "map_options": {"start": 1}})
+                                        "human": "LEADER_TRAJAN", "map_options": {"start": 1},
+                                        "exclude_city_states": [], "ai_leaders": []})        # empty: clears the page
         self.assertEqual(r["left"], [])
         self.assertEqual(r["seeds"], {"game": -593445348, "map": -593445347})
 
@@ -159,11 +162,30 @@ class MappingTest(unittest.TestCase):
                           "EXCLUDE_NATURAL_WONDERS": ["FEATURE_A"]},
                     slots=[slot(0, 3, "RANDOM_POOL1"), slot(1, 3), slot(2, 1, "LEADER_X"), slot(3, 0)])
         t = "\n".join(r["left"])
-        for w in ("标准规则", "尺寸", "启动位置", "随机领袖池", "2 名真人玩家", "1 个其他玩家", "1 个空位", "天启模式",
-                  "桑给巴尔、CIVILIZATION_OTHER", "自然奇观（1 个）", "部落村庄"):
+        for w in ("标准规则", "尺寸", "启动位置", "随机领袖池", "2 名真人玩家", "3 号位的领袖 LEADER_X 不在", "1 个空位", "天启模式",
+                  "1 个不在当前的游戏数据里（CIVILIZATION_OTHER）", "自然奇观（1 个）", "部落村庄"):
             self.assertIn(w, t)
         self.assertEqual((r["request"]["human"], r["request"]["majors"]), ("", 3))
+        self.assertEqual((r["request"]["exclude_city_states"], r["request"]["ai_leaders"]), (["CIVILIZATION_ZANZIBAR"], []))
         self.assertNotIn("game_modes", r["request"])
+
+    def test_other_leaders(self):
+        """By position among the civilizations; closed slots do not count."""
+        r = convert(slots=[slot(0, 1), slot(1, 1), slot(2, 2, "LEADER_SHAKA"), slot(3, 1, "LEADER_KUPE"), slot(4, 1),
+                           slot(5, 1, "LEADER_TRAJAN"), slot(6, 1)])
+        self.assertEqual((r["request"]["majors"], r["request"]["human"]), (6, ""))
+        self.assertEqual(r["request"]["ai_leaders"], ["", "LEADER_KUPE", "", "LEADER_TRAJAN"])
+        self.assertEqual(r["left"], [])
+        self.assertIn("其他文明的领袖 2 个", r["summary"])
+
+    def test_leader_pools_and_duplicates(self):
+        pool = dict(slot(1, 1), LEADER_RANDOM_POOL_ID=1)          # as the game writes it: no name, the pool's number
+        r = convert(slots=[dict(slot(0, 3), LEADER_RANDOM_POOL_ID=2), pool, slot(2, 1, "LEADER_TRAJAN"), slot(3, 1, "LEADER_CAESAR"),
+                           slot(4, 1, "LEADER_KUPE")])
+        self.assertEqual(r["request"]["ai_leaders"], ["", "LEADER_TRAJAN", "", "LEADER_KUPE"])
+        self.assertEqual(len(r["left"]), 3)
+        for w in ("领袖用的是“随机领袖池”", "2 号位用的是“随机领袖池”", "4 号位的领袖 恺撒 和前面的领袖或文明重复"):
+            self.assertIn(w, "\n".join(r["left"]))
 
     def test_maps(self):
         for f, w in (("Mirror.lua", "尺寸固定"), ("Earth.Civ6Map", "固定地图"), ("Other.lua", "不在当前")):

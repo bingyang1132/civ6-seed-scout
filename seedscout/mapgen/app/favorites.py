@@ -7,7 +7,8 @@ item = {
   "created":  "YYYY-MM-DD HH:MM:SS"
   "note":     str (<= 2000)          "tags": [str (<= 30)] (<= 20)
   "setup":    {"script", "script_zh", "size", "size_zh", "majors", "city_states", "human", "human_zh",
-               "map_seed", "game_seed", "post_mods", "key_city_states"}   everything needed to regenerate the map
+               "map_seed", "game_seed", "post_mods", "key_city_states"}   everything needed to regenerate the map;
+               "exclude_city_states" and "ai_leaders" (mapgen/playersetup.py) only when they are not empty
   "filter":   the request form's filter that found the map, for information and for the verdict of a regenerated
               report: version 2 {"version": 2, "rules", "key_city_states"} (older items: version 1 {"require",
               "key_city_states", "score"}, converted when used); null for share-code imports (share codes do not
@@ -34,9 +35,13 @@ All-default maps keep writing SS1 codes, byte for byte as before, so they still 
 A map made with map-affecting game modes (vanilla profile only; setup "game_modes", e.g. ["apocalypse"],
 mapgen/gamemodes.py) gets the prefix "SS3:" and the extra key e = [mode key, ...] (non-empty, registry order); "o"
 may be present as in SS2. Maps without game modes keep writing SS1 / SS2 exactly as before.
+A map made with excluded city states or chosen leaders for other civilizations gets the prefix "SS4:" and at least one
+of the extra keys x = [civ type, ...] (excluded, sorted) and l = [leader of slot 1, slot 2, ...] ("" = random, no ""
+at the end); "o" and "e" may be present as in SS2 / SS3. Maps without them keep their SS1 / SS2 / SS3 codes.
 Compatibility: SS1 codes (old or new) import as "all defaults"; SS1 / SS2 codes import as "no game modes". Versions up to 0.3.0 reject an SS2 code with
 "分享码版本 SS2 不支持，请升级刷图器" (they accept only SS1 and reject unknown keys), so an old version never
-regenerates such a map silently with the default options. Likewise versions before game modes reject SS3 codes.
+regenerates such a map silently with the default options. Likewise versions before game modes reject SS3 codes
+and versions up to 0.5.0 reject SS4 codes.
 Everything imported (file or code) is validated strictly (types, lengths, patterns, ranges) and only ever used as
 data: a regenerated map goes through the same validated run-spec path as a normal request.
 """
@@ -48,11 +53,15 @@ import secrets
 import threading
 import time
 
+import paths  # noqa: F401  (puts mapgen/ on sys.path)
+import playersetup
+
 FORMAT = "autociv-favorites"
 CODE_PREFIX = "SS1:"
 CODE_PREFIX_OPTIONS = "SS2:"      # SS1 + "o" (non-default map options)
 CODE_PREFIX_MODES = "SS3:"        # SS2 + "e" (map-affecting game modes; "o" optional)
-MAX_CODE = 3000
+CODE_PREFIX_PLAYERS = "SS4:"      # SS3 + "x" / "l" (excluded city states, leaders of the other civilizations)
+MAX_CODE = 16000                  # all city states of a large mod list excluded still fit
 MAX_ITEMS = 5000
 MAX_IMPORT = 1000
 SIZES = ("MAPSIZE_DUEL", "MAPSIZE_TINY", "MAPSIZE_SMALL", "MAPSIZE_STANDARD", "MAPSIZE_LARGE", "MAPSIZE_HUGE")
@@ -110,7 +119,8 @@ def now():
 def dedupe_key(setup):
     return (setup["script"], setup["size"], setup["majors"], setup["city_states"], setup.get("human") or "",
             setup["map_seed"], setup["game_seed"], setup.get("post_mods") or "auto",
-            tuple(sorted((setup.get("map_options") or {}).items())), tuple(setup.get("game_modes") or ()))
+            tuple(sorted((setup.get("map_options") or {}).items())), tuple(setup.get("game_modes") or ()),
+            tuple(setup.get("exclude_city_states") or ()), tuple(setup.get("ai_leaders") or ()))
 
 
 # ------------------------------------------------------------------ validation helpers
@@ -213,6 +223,16 @@ def clean_setup(s):
     out["key_city_states"] = [_str(x, 100, "关键城邦", RX_CIV, False) for x in k]
     out["map_options"] = clean_map_options(s.get("map_options"))
     out["game_modes"] = clean_game_modes(s.get("game_modes"))
+    try:
+        ex = playersetup.clean_excluded(s.get("exclude_city_states"))
+        ai = playersetup.clean_ai_leaders(s.get("ai_leaders"))
+        playersetup.majors(None, ai, out["majors"])
+    except playersetup.SetupError as e:
+        raise FavError(str(e))
+    if ex:          # absent when unused: such an item is stored and exported as before
+        out["exclude_city_states"] = ex
+    if ai:
+        out["ai_leaders"] = ai
     return out
 
 
@@ -278,7 +298,8 @@ def item_from_run(run_meta, row, fingerprint, map_fp=None):
              "map_seed": row.get("map_seed"), "game_seed": row.get("game_seed"), "post_mods": post,
              "key_city_states": list(((sp.get("filter") or {}).get("key_city_states")) or []),
              "map_options": dict(sp.get("map_options") or {}),
-             "game_modes": list(sp.get("game_modes") or [])}
+             "game_modes": list(sp.get("game_modes") or []),
+             "exclude_city_states": sp.get("exclude_city_states"), "ai_leaders": sp.get("ai_leaders")}
     m = row.get("metrics") or {}
     res = {"civ_zh": row.get("civ_zh"), "leader_zh": row.get("leader_zh"), "score": row.get("score"),
            "status": row.get("status"), "fails": row.get("fails") or [],
@@ -311,7 +332,10 @@ def export_doc(items, fingerprint):
     # version 2 only when an item carries non-default map options: versions up to 0.3.0 read version 1 only and
     # would drop the options silently (their clean_setup ignores unknown keys), so they must refuse such a file
     # version 3 likewise when an item carries game modes (versions before game modes read only 1 / 2)
-    if any((i.get("setup") or {}).get("game_modes") for i in items):
+    # version 4 when an item excludes city states or has chosen leaders for other civilizations (up to 0.5.0: 1 to 3)
+    if any(_players(i.get("setup") or {}) for i in items):
+        ver = 4
+    elif any((i.get("setup") or {}).get("game_modes") for i in items):
         ver = 3
     else:
         ver = 2 if any((i.get("setup") or {}).get("map_options") for i in items) else 1
@@ -322,7 +346,7 @@ def export_doc(items, fingerprint):
 def parse_export(doc):
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise FavError("不是刷图器导出的收藏文件")
-    if doc.get("version") not in (1, 2, 3):
+    if doc.get("version") not in (1, 2, 3, 4):
         raise FavError("收藏文件版本 %r 不支持" % doc.get("version"))
     items = doc.get("items")
     if not isinstance(items, list) or len(items) > MAX_IMPORT:
@@ -331,6 +355,10 @@ def parse_export(doc):
 
 
 # ------------------------------------------------------------------ share code
+def _players(setup):
+    return bool(setup.get("exclude_city_states") or setup.get("ai_leaders"))
+
+
 def share_code(item):
     s = item["setup"]
     d = {"s": s["script"], "z": s["size"], "M": s["majors"], "C": s["city_states"], "h": s.get("human") or "",
@@ -345,11 +373,15 @@ def share_code(item):
         d["o"] = {k: s["map_options"][k] for k in sorted(s["map_options"])}
     if s.get("game_modes"):
         d["e"] = list(s["game_modes"])
+    if s.get("exclude_city_states"):
+        d["x"] = list(s["exclude_city_states"])
+    if s.get("ai_leaders"):
+        d["l"] = list(s["ai_leaders"])
     raw = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
     if item.get("map_fp") and d.get("f"):
         raw = '{"f":%s,' % json.dumps(item["map_fp"]) + raw[1:]       # first of two "f" keys, see the module text
     raw = raw.encode("utf-8")
-    prefix = CODE_PREFIX_MODES if d.get("e") else CODE_PREFIX_OPTIONS if d.get("o") else CODE_PREFIX
+    prefix = CODE_PREFIX_PLAYERS if _players(s) else CODE_PREFIX_MODES if d.get("e") else CODE_PREFIX_OPTIONS if d.get("o") else CODE_PREFIX
     return prefix + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
@@ -363,7 +395,7 @@ def parse_code(code):
     m = re.match(r"^SS(\d+):([A-Za-z0-9_\-]+)$", code)
     if not m:
         raise FavError("不是分享码（应以 SS1: 开头）")
-    if m.group(1) not in ("1", "2", "3"):
+    if m.group(1) not in ("1", "2", "3", "4"):
         raise FavError("分享码版本 SS%s 不支持，请升级刷图器" % m.group(1))
     b = m.group(2)
     try:
@@ -377,7 +409,7 @@ def parse_code(code):
         d = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
     except (ValueError, UnicodeDecodeError):
         raise FavError("分享码已损坏（无法解码）")
-    allowed = "szMChmgpfkn" + {"1": "", "2": "o", "3": "oe"}[m.group(1)]
+    allowed = "szMChmgpfkn" + {"1": "", "2": "o", "3": "oe", "4": "oexl"}[m.group(1)]
     if not isinstance(d, dict) or set(d) - set(allowed):
         raise FavError("分享码内容错误")
     if m.group(1) == "2" and not isinstance(d.get("o"), dict):
@@ -385,10 +417,14 @@ def parse_code(code):
     if m.group(1) == "3" and (not isinstance(d.get("e"), list) or not d["e"]
                               or ("o" in d and not isinstance(d["o"], dict))):
         raise FavError("分享码内容错误")
+    if m.group(1) == "4" and (not (d.get("x") or d.get("l"))
+                              or any(k in d and not isinstance(d[k], list) for k in "xle")
+                              or ("o" in d and not isinstance(d["o"], dict))):
+        raise FavError("分享码内容错误")
     setup = {"script": d.get("s"), "size": d.get("z"), "majors": d.get("M"), "city_states": d.get("C"),
              "human": d.get("h") or "", "map_seed": d.get("m"), "game_seed": d.get("g"), "post_mods": d.get("p"),
              "key_city_states": d.get("k") or [], "map_options": d.get("o") or {},
-             "game_modes": d.get("e") or []}
+             "game_modes": d.get("e") or [], "exclude_city_states": d.get("x"), "ai_leaders": d.get("l")}
     for k in ("majors", "city_states", "map_seed", "game_seed"):
         if isinstance(setup[k], bool) or not isinstance(setup[k], int):
             raise FavError("分享码内容错误")

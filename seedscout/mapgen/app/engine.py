@@ -47,7 +47,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import paths
 from paths import engine_env
-import procerr  # noqa: E402  (mapgen/procerr.py; paths put mapgen/ on sys.path)
+import playersetup  # noqa: E402  (mapgen/playersetup.py; paths put mapgen/ on sys.path)
+import procerr  # noqa: E402  (mapgen/procerr.py)
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 RUN_ID_RX = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
@@ -130,6 +131,20 @@ def game_modes_arg(modes):
     return ",".join(out)
 
 
+def player_args(spec, resolver=False):
+    """Command-line arguments of the excluded city states and the fixed leaders of the other civilizations ([] = none)
+    for roll.py, or for setup/resolve_players.py (resolver)."""
+    try:
+        ex = playersetup.clean_excluded(spec.get("exclude_city_states"))
+        ai = playersetup.clean_ai_leaders(spec.get("ai_leaders"))
+    except playersetup.SetupError as e:
+        raise EngineError(str(e))
+    out = ["--exclude-city-states", ",".join(ex)] if ex else []
+    if resolver:
+        return out + [x for k, l in enumerate(ai, 1) if l for x in ("--fixed", "%d=%s" % (k, l))]
+    return out + (["--ai-leaders=" + ",".join(ai)] if ai else [])
+
+
 def keycs_module():
     """mapgen/setup/keycs.py (key city states: fast presence check, scan, estimates)."""
     d = os.path.join(os.path.dirname(paths.APP_DIR), "setup")
@@ -165,8 +180,9 @@ def key_filter(spec):
     if not keys:
         return None
     kc = keycs_module()
-    return kc.KeyFilter(keys, run_city_states(spec["paths"]["gameplay_db"]), spec["majors"], bool(spec.get("human")),
-                        spec["city_states"])
+    return kc.KeyFilter(keys, run_city_states(spec["paths"]["gameplay_db"]), spec["majors"],
+                        playersetup.n_fixed(spec.get("human"), spec.get("ai_leaders")), spec["city_states"],
+                        excluded=spec.get("exclude_city_states") or ())
 
 
 def read_key_scan(d):
@@ -499,7 +515,11 @@ class LocalEngine:
         os.makedirs(out, exist_ok=True)
         cmd = [python, os.path.join(paths.APP_DIR, "scout_job.py"), "report", "--engine-dir", engine_dir,
                "--map", mdir, "--filter", os.path.join(d, "filter.json"), "--out", out]
-        fp = map_fp_of(_read_json(os.path.join(d, "run.json")),
+        meta = _read_json(os.path.join(d, "run.json")) or {}
+        ps = (meta.get("spec") or {}).get("players_text")
+        if ps:
+            cmd += ["--players-text", ps]
+        fp = map_fp_of(meta,
                        ((_read_json(os.path.join(mdir, "meta.json")) or {}).get("postpass") or {}).get("ran"))
         if fp[0]:
             cmd += ["--map-fp", fp[0], "--map-fp-note", fp[1]]
@@ -534,6 +554,7 @@ class LocalEngine:
                 "profile": sp.get("profile") or "hid", "experimental": bool(sp.get("experimental")),
                 "map_options": sp.get("map_options") or {}, "map_options_text": sp.get("map_options_text") or "",
                 "game_modes": sp.get("game_modes") or [], "game_modes_text": sp.get("game_modes_text") or "",
+                "players_text": sp.get("players_text") or "",
                 "progress": prog}
 
     def _set_state(self, d, status, **kw):
@@ -643,6 +664,7 @@ class LocalEngine:
                        "-o", players]
                 if sp.get("human"):
                     cmd += ["--human", sp["human"]]
+                cmd += player_args(sp, resolver=True)
                 if P.get("gameplay_db"):
                     cmd += ["--db", P["gameplay_db"]]
                 if P.get("config_db"):
@@ -748,6 +770,7 @@ class RollEngine(LocalEngine):
                "--keep-all", "--post-mods", spec.get("post_mods") or "auto", "--rng-seed", str(rng_seed), "--top", "0"]
         if spec.get("human"):
             cmd += ["--human", spec["human"]]
+        cmd += player_args(spec)
         pairs = None
         if sd["mode"] == "random":
             cmd += ["--count", str(sd["count"])]
@@ -933,7 +956,8 @@ def roll_available(engine_dir):
         return False, str(e)
     need = ["--out", "--filter", "--workers", "--keep-all", "--rng-seed", "--map-seeds", "--game-seeds", "--count",
             "--majors", "--city-states", "--human", "--key", "--post-mods", "results.jsonl", "--pairs", "--mod-list",
-            "--no-snapshot", "--leader-values", "env.add_cli_args", "--require-keys"]
+            "--no-snapshot", "--leader-values", "env.add_cli_args", "--require-keys",
+            "--ai-leaders"]
     miss = [n for n in need if n not in src]
     if miss:
         return False, "roll.py 缺少接口：" + ", ".join(miss)

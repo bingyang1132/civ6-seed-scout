@@ -43,6 +43,26 @@ GAME_KEYS = ["GAME_SYNC_RANDOM_SEED", "RANDOM_SEED", "CITY_STATE_COUNT", "MAP_SI
 _H = {key_hash(k): k for k in PLAYER_KEYS + GAME_KEYS}
 
 
+def _name_list(d, o):
+    """Text values of the dictionary whose entry starts at o (a name list: keys 1, 2, ..., see app/gamecfg.py); None when
+    it is not one."""
+    try:
+        n = struct.unpack_from("<I", d, o + 16)[0]
+        if n > 1000:
+            return None
+        p, out = o + 20, []
+        for _ in range(n):
+            _k, kind, flags, _stride = struct.unpack_from("<IIII", d, p)
+            if kind != 5 or flags >> 24 != 0x21:
+                return None
+            ln = flags & 0xFFFFFF
+            out.append(d[p + 16:p + 16 + ln].split(b"\0")[0].decode("utf-8", "replace"))
+            p += 16 + ln
+        return out
+    except struct.error:
+        return None
+
+
 def _scan(d, lim):
     ev = []
     n = min(lim, len(d)) - 24
@@ -56,6 +76,8 @@ def _scan(d, lim):
         elif t == 5:
             ln = struct.unpack_from("<I", d, o + 8)[0] & 0xFFFFFF
             v = d[o + 16:o + 16 + ln].split(b"\0")[0].decode("utf-8", "replace")
+        elif t == 10 and k == "EXCLUDE_CITY_STATES" and _name_list(d, o) is not None:
+            v = ",".join(_name_list(d, o))           # comma text, as resolve_players.check_save reads it
         else:
             v = ("type", t)
         ev.append((o, k, v))

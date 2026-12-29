@@ -167,17 +167,17 @@ EXPERIMENTAL_NOTE = ("试验性：这张图按原版风云变幻（没有启用�
                      "完全一致；其他地图和尺寸还没有对比过。")
 
 
-OPTIONS_NOTE = ("未与实机对比：非默认高级设置生成的地图还没有和游戏里的实际地图逐格对比过（默认设置已对比），"
-                "可能和实机不同，开局前请自己确认。")
+OPTIONS_HOW = "开局时在游戏的“高级设置”里设成一样，否则同一对种子开出来的不是这张图。"
 
 
 def write_report(ctx, a, outdir, filter_result=None, experimental=False, map_options_text="", game_modes_text="",
-                 map_fp="", map_fp_note=""):
+                 map_fp="", map_fp_note="", players_text=""):
     """experimental: maps from the vanilla (non-HID) data profile get a banner (EXPERIMENTAL_NOTE).
     map_options_text: the map's non-default advanced-setup options in Chinese ("" = all defaults); shown with
-    OPTIONS_NOTE so the player sets the same values in the game.
+    OPTIONS_HOW so the player sets the same values in the game.
     game_modes_text: the map-affecting game modes it was generated with in Chinese ("" = none)
     so the player turns on the same modes in the game.
+    players_text: excluded city states and leaders chosen for the other civilizations ("" = none, mapgen/playersetup.py)
     map_fp, map_fp_note: map fingerprint of the batch (app/mapfp.py) and a remark on it ("" = not recorded)."""
     os.makedirs(outdir, exist_ok=True)
     rp = render_png.render_rings(ctx, a, os.path.join(outdir, "scout_rings.png"))
@@ -204,11 +204,14 @@ pre{font-family:"Microsoft YaHei UI",monospace;font-size:14.5px;line-height:1.15
     if experimental:
         P.append('<div class="exp">%s</div>' % _e(EXPERIMENTAL_NOTE))
     if map_options_text:
-        P.append('<div class="exp">高级设置（非默认，开局时在游戏的“高级设置”里设成一样）：%s<br>%s</div>'
-                 % (_e(map_options_text), _e(OPTIONS_NOTE)))
+        P.append('<div class="exp">高级设置（非默认）：%s<br>%s</div>'
+                 % (_e(map_options_text), _e(OPTIONS_HOW)))
     if game_modes_text:
         P.append('<div class="exp">游戏模式（开局时在游戏设置里勾选同样的模式）：%s</div>'
                  % _e(game_modes_text))
+    if players_text:
+        import playersetup
+        P.append('<div class="exp">%s。<br>%s</div>' % (_e(players_text), _e(playersetup.HOW)))
     P.append("<div class=hdr><h1>刷图报告：%s（%s） · %s</h1>" % (_e(s["civ_zh"]), _e(s["leader_zh"]), _e(m["script"])))
     P.append('<div class="seeds">游戏种子<b>%s</b> 地图种子<b>%s</b> 地图 %s · 尺寸 %s（%dx%d）</div>' % (
         _e(m["game_seed"]), _e(m["map_seed"]), _e(m["script"]), _e(m["map_size_zh"]), m["W"], m["H"]))

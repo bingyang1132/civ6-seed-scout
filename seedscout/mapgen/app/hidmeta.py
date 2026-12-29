@@ -10,7 +10,7 @@ lists(gameplay_db, names, mods_dir, loc_db) -> {
     "city_states":         [{"key": CIVILIZATION_X, "zh", "cat", "cat_zh"}]  with the city-state category
     "cs_categories":       [{"key": SCIENTIFIC, "zh"}]
     "map_sizes":           {MAPSIZE_X: {"W", "H", "natural_wonders"}}  (Maps table; feasibility hints)
-}
+}   wonders, resources, features, terrains and city states also have "en", the English name or "" (search only)
 fingerprint(gameplay_db) -> short hash of the Features / Resources / Civilizations / Leaders type lists: two
 machines with the same mod set and game version give the same value (used by share codes / favorites).
 """
@@ -20,6 +20,7 @@ import os
 import re
 import sqlite3
 
+from gamedata import en_of
 from paths import engine_env  # mapgen/env.py (paths puts mapgen/ on sys.path)
 import sys
 
@@ -107,7 +108,7 @@ CS_CATEGORY_ZH = {"SCIENTIFIC": "科技", "RELIGIOUS": "宗教", "TRADE": "商�
 CLASS_ORDER = {"bonus": 0, "luxury": 1, "strategic": 2, "artifact": 3}
 
 
-def _rule_lists(out, gameplay_db, zh, U):
+def _rule_lists(out, gameplay_db, zh, en, U):
     """Lists for the rule builder (resources / features / terrains / city states with category / map sizes)."""
     try:
         con = _ro(gameplay_db)
@@ -126,11 +127,11 @@ def _rule_lists(out, gameplay_db, zh, U):
     except sqlite3.Error:
         return
     usages = U.res_cats if (U is not None and U.available) else {}
-    out["resources"] = sorted(({"key": r, "zh": zh(r), "class": (c or "").replace("RESOURCECLASS_", "").lower(),
+    out["resources"] = sorted(({"key": r, "zh": zh(r), "en": en(r), "class": (c or "").replace("RESOURCECLASS_", "").lower(),
                                 "usages": list(usages.get(r) or []), "reveal_zh": zh(t or v) if (t or v) else ""}
                                for r, c, t, v in res), key=lambda e: (CLASS_ORDER.get(e["class"], 9), e["zh"]))
-    out["features"] = [{"key": f, "zh": zh(f)} for f in feats]
-    out["terrains"] = [{"key": t, "zh": zh(t), "shape": "mountain" if m else "hills" if h else "flat", "water": bool(w)}
+    out["features"] = [{"key": f, "zh": zh(f), "en": en(f)} for f in feats]
+    out["terrains"] = [{"key": t, "zh": zh(t), "en": en(t), "shape": "mountain" if m else "hills" if h else "flat", "water": bool(w)}
                        for t, h, m, w in terr]
 
     def cat(leader):
@@ -147,7 +148,7 @@ def _rule_lists(out, gameplay_db, zh, U):
     for c, l in cs:
         if c not in seen or seen[c] is None:
             seen[c] = cat(l)
-    out["city_states"] = sorted(({"key": c, "zh": zh(c), "cat": k or "", "cat_zh": CS_CATEGORY_ZH.get(k or "", k or "")}
+    out["city_states"] = sorted(({"key": c, "zh": zh(c), "en": en(c), "cat": k or "", "cat_zh": CS_CATEGORY_ZH.get(k or "", k or "")}
                                  for c, k in seen.items()), key=lambda e: e["zh"])
     used = {e["cat"] for e in out["city_states"] if e["cat"]}
     out["cs_categories"] = [{"key": k, "zh": z} for k, z in CS_CATEGORY_ZH.items() if k in used]
@@ -163,7 +164,7 @@ def lists(gameplay_db, names, mods_dir, loc_db, engine_dir, hid_dir=None):
            "terrains": [], "city_states": [], "cs_categories": [], "map_sizes": {}}
     if not gameplay_db or not os.path.isfile(gameplay_db):
         return out
-    zh = (lambda t: names.zh(t)) if names is not None else _pretty
+    zh, en = (lambda t: names.zh(t)) if names is not None else _pretty, en_of(names)
     sd = os.path.join(engine_dir or "", "scout")
     try:
         if sd not in sys.path:
@@ -190,10 +191,10 @@ def lists(gameplay_db, names, mods_dir, loc_db, engine_dir, hid_dir=None):
             con.close()
     except sqlite3.Error:
         nw, st = [], []
-    out["natural_wonders"] = sorted(({"key": f, "zh": zh(f)} for f in nw), key=lambda e: e["zh"])
-    _rule_lists(out, gameplay_db, zh, U)
+    out["natural_wonders"] = sorted(({"key": f, "zh": zh(f), "en": en(f)} for f in nw), key=lambda e: e["zh"])
+    _rule_lists(out, gameplay_db, zh, en, U)
     order = {"RESOURCE_HORSES": 0, "RESOURCE_IRON": 1}
-    out["strategic_resources"] = sorted(({"key": r, "zh": zh(r), "reveal_zh": zh(t or c) if (t or c) else ""}
+    out["strategic_resources"] = sorted(({"key": r, "zh": zh(r), "en": en(r), "reveal_zh": zh(t or c) if (t or c) else ""}
                                          for r, t, c in st), key=lambda e: (order.get(e["key"], 9), e["key"]))
     _LIST_CACHE[key] = out
     return out

@@ -31,6 +31,53 @@ function toast(msg) {
 }
 function setMsg(el, msg, ok) { el.innerHTML = msg ? `<span class="${ok ? "ok" : "bad"}">${esc(msg)}</span>` : ""; }
 
+// ------------------------------------------------------------------ name search
+// Every search box: part of the Chinese or English name, or full pinyin / initials; never the type id. A pinyin match
+// starts at a character and is all full syllables (the last may be cut short) or all initials.
+let PY = null;            // Map character -> readings, from pinyin.js on first use
+function pinyinOf(ch) {
+  if (!PY) {
+    PY = new Map();
+    for (const w of (typeof PINYIN === "string" ? PINYIN : "").split(" ")) {
+      const s = (/^[a-z]+/.exec(w) || [""])[0], r = s.includes("v") ? [s, s.replace("v", "u")] : [s];
+      for (const c of w.slice(s.length)) PY.set(c, (PY.get(c) || []).concat(r));
+    }
+  }
+  return PY.get(ch);
+}
+const LATIN = {"ø": "o", "ł": "l", "đ": "d", "ð": "d", "ı": "i", "ß": "ss", "æ": "ae", "œ": "oe", "þ": "th"};
+// lower case without diacritics, spaces and punctuation ("_" stays) and without the icon / colour codes of game texts
+const searchNorm = s => String(s == null ? "" : s).replace(/\[[A-Z][^\]]*\]/g, "").toLowerCase().replace(/[øłđðıßæœþ]/g, c => LATIN[c])
+  .normalize("NFD").replace(/[^\p{L}\p{N}_]|\p{Lm}/gu, "");
+function syllablesAt(py, i, q) {
+  let at = [0];           // how much of q the characters so far can account for
+  for (let k = i; k < py.length && at.length; k++) {
+    const next = new Set();
+    for (const p of at) for (const s of py[k]) {
+      if (s.startsWith(q.slice(p))) return true;
+      if (q.startsWith(s, p)) next.add(p + s.length);
+    }
+    at = [...next];
+  }
+  return false;
+}
+const initialsAt = (py, i, q) => i + q.length <= py.length && [...q].every((c, k) => py[i + k].some(s => s[0] === c));
+let HAY = new WeakMap();  // entry -> its prepared texts; emptied when META is loaded
+// q: the text typed ("" matches everything); e: the entry; names(): its names; also(): other shown text, no pinyin
+function searchHit(q, e, names, also) {
+  if (!q.trim()) return true;
+  const n = searchNorm(q); if (!n) return false;
+  let h = HAY.get(e);
+  if (!h) {
+    h = names().map(searchNorm).map(s => ({s, han: [...s].map(c => !!pinyinOf(c)), py: [...s].map(c => pinyinOf(c) || [c])}))
+      .concat((also ? also() : []).map(s => ({s: searchNorm(s), han: []})));
+    HAY.set(e, h);
+  }
+  return h.some(t => t.s.includes(n) || (/^[a-z0-9]+$/.test(n) && t.han.some((x, i) => x && (syllablesAt(t.py, i, n) || initialsAt(t.py, i, n)))));
+}
+const leaderHit = (q, l) => searchHit(q, l, () => [l.leader_zh, l.civ_zh, l.leader_en, l.civ_en]);
+const csHit = (q, c) => searchHit(q, c, () => [c.zh, c.en]);
+
 // ------------------------------------------------------------------ tabs
 const SETTABS = ["env", "mods", "val", "about"];      // the "设置" group: one top entry, a second row of sub-tabs
 function showTab(name) {
@@ -209,7 +256,7 @@ $("#mods-save").addEventListener("click", async () => {
 // ------------------------------------------------------------------ request form
 let META = null, LEADER = "", KEYCS = [];
 async function loadMeta() {
-  META = await api("/api/meta");
+  META = await api("/api/meta"); HAY = new WeakMap();
   const exp = !!META.experimental;
   $("#req-profile").innerHTML = profileHtml({profile: META.profile, profile_zh: META.profile_zh,
     profile_reason: ENV && ENV.env.info.profile_reason, profile_data: ENV && ENV.env.info.profile_data}, "req");
@@ -412,8 +459,8 @@ $("#rules").addEventListener("click", e => {
   renderRules(); scheduleCheck();
 });
 // ---- searchable picker popover for list facets (resources, features, wonders, city states, usages, terrains)
-function openPicker(btn, i, fk, src) {
-  PICKER = {i, fk, src};
+function openPicker(btn, i, fk, src, slot) {      // slot: leader of another civilization (renderSlotPicker)
+  PICKER = {i, fk, src, slot};
   const p = $("#picker"), r = btn.getBoundingClientRect();
   p.style.left = Math.min(window.innerWidth - 380, r.left + window.scrollX) + "px"; p.style.top = (r.bottom + window.scrollY + 2) + "px";
   p.classList.remove("hidden"); $("#picker-q").value = ""; renderPicker(); $("#picker-q").focus();
@@ -428,15 +475,17 @@ function pickerDesc(src, e) {
 }
 function renderPicker() {
   if (!PICKER) return;
+  if (PICKER.slot) return renderSlotPicker();
   const row = RULES[PICKER.i]; if (!row) return;
-  const q = $("#picker-q").value.trim().toLowerCase(), cur = row.rule.sel[PICKER.fk] || [];
-  const items = listOf(PICKER.src).filter(e => !cur.includes(e.key) && (!q || (e.zh + " " + e.key + " " + pickerDesc(PICKER.src, e)).toLowerCase().includes(q)));
+  const q = $("#picker-q").value, src = PICKER.src, cur = row.rule.sel[PICKER.fk] || [];
+  const items = listOf(src).filter(e => !cur.includes(e.key) && searchHit(q, e, () => [e.zh, e.en], () => pickerDesc(src, e).split(/[·\/、]/)));
   $("#picker-list").innerHTML = items.slice(0, 300).map(e => `<div class="pi" data-pv="${esc(e.key)}"><b>${esc(e.zh)}</b> <span class="muted">${esc(pickerDesc(PICKER.src, e))}</span></div>`).join("") ||
     '<div class="muted">没有匹配项</div>';
 }
 $("#picker-q").addEventListener("input", renderPicker);
 $("#picker-list").addEventListener("click", e => {
   const it = e.target.closest("[data-pv]"); if (!it || !PICKER) return;
+  if (PICKER.slot) { setSlot(PICKER.slot, it.dataset.pv); $("#picker").classList.add("hidden"); PICKER = null; return; }
   const s = RULES[PICKER.i].rule.sel; s[PICKER.fk] = uniq((s[PICKER.fk] || []).concat([it.dataset.pv]));
   renderRules(); scheduleCheck(); renderPicker();
 });
@@ -491,7 +540,7 @@ function scheduleCheck() {
 async function runCheck() {
   if (!META) return;
   try { CHECK = await api("/api/rules/check", {request: readRequest()}); } catch (e) { CHECK = {ok: false, error: e.message}; }
-  renderHints(); renderKeyEst();
+  renderHints(); renderKeyEst(); renderPlayersMsg();
 }
 // key city states: hit rate + estimated extra scan time per map (server: keycs estimate in /api/rules/check)
 function renderKeyEst() {
@@ -580,14 +629,14 @@ function defaultRequest() {
 $("#r-size").addEventListener("change", () => {
   const s = META.sizes.find(x => x.type === $("#r-size").value);
   if (s) { $("#r-majors").value = s.majors; $("#r-cs").value = s.city_states; }
-  scheduleCheck();
+  renderSlots(); scheduleCheck();
 });
 // the key city-state estimate depends on the counts of majors and city states
-["#r-majors", "#r-cs"].forEach(id => $(id).addEventListener("input", () => scheduleCheck()));
+["#r-majors", "#r-cs"].forEach(id => $(id).addEventListener("input", () => { renderSlots(); scheduleCheck(); }));
 function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? "（海上出生：有大洋的地图上出生在海里，按出生点筛选意义不大）" : ""}`; }
 function renderLeaders() {
-  const q = $("#r-leader-q").value.trim().toLowerCase();
-  const list = META.leaders.filter(l => !q || (l.leader_zh + l.civ_zh + l.leader + l.civ).toLowerCase().includes(q));
+  const q = $("#r-leader-q").value;
+  const list = META.leaders.filter(l => leaderHit(q, l));
   $("#r-leader").innerHTML = `<option value="">（随机）</option>` + list.map(l =>
     `<option value="${esc(l.leader)}" ${l.leader === LEADER ? "selected" : ""}>${esc(leaderLabel(l))}</option>`).join("");
   const cur = META.leaders.find(l => l.leader === LEADER);
@@ -595,10 +644,74 @@ function renderLeaders() {
 }
 $("#r-leader-q").addEventListener("input", renderLeaders);
 $("#r-leader").addEventListener("change", () => { LEADER = $("#r-leader").value; renderLeaders(); scheduleCheck(); });
+// ---- excluded city states and leaders of the other civilizations (mapgen/playersetup.py)
+// EXCL = [civ]; AILEAD[k] = leader of slot k (the game's list: slot 0 = the player = 1 号位), "" = random. Slots beyond
+// the number of civilizations are kept while the form is edited but not sent.
+let EXCL = [], AILEAD = [], PLAYERS_DROPPED = [];
+function nMajors() {
+  const s = META.sizes.find(x => x.type === $("#r-size").value), v = $("#r-majors").value.trim();
+  return Math.max(2, Math.min(24, Math.floor(+v) || (s ? s.majors : 2)));
+}
+const leaderOf = l => META.leaders.find(x => x.leader === l);
+const slotsUsed = () => { const a = Array.from({length: nMajors() - 1}, (_, i) => AILEAD[i + 1] || ""); while (a.length && !a[a.length - 1]) a.pop(); return a; };
+function renderExcl() {
+  if (!META) return;
+  const q = $("#ex-q").value.trim(), zh = k => (META.city_states.find(x => x.civ === k) || {zh: k}).zh;
+  const avail = META.city_states.filter(c => !EXCL.includes(c.civ) && !KEYCS.includes(c.civ) && csHit(q, c));
+  $("#ex-list").innerHTML = avail.slice(0, q ? 200 : 40).map(c => `<span class="chip" data-ex="${esc(c.civ)}">${esc(c.zh)}</span>`).join("") +
+    (!q && avail.length > 40 ? `<span class="muted">…共 ${avail.length} 个，输入搜索</span>` : "");
+  $("#ex-sel").innerHTML = EXCL.length ? EXCL.map(k => `<span class="chip" data-ex="${esc(k)}" title="点击移除">${esc(zh(k))} ✕</span>`).join("") : '<span class="muted">没有排除</span>';
+  $("#ex-sum").textContent = EXCL.length ? `已排除 ${EXCL.length} 个` : "不排除";
+}
+function setExcl(list) { EXCL = uniq(list); PLAYERS_DROPPED = []; renderExcl(); renderCS(); }
+$("#ex-q").addEventListener("input", renderExcl);
+$("#ex-list").addEventListener("click", e => { const c = e.target.dataset.ex; if (c) setExcl(EXCL.concat([c])); });
+$("#ex-sel").addEventListener("click", e => { const c = e.target.dataset.ex; if (c) setExcl(EXCL.filter(x => x !== c)); });
+$("#ex-clear").addEventListener("click", () => setExcl([]));
+function renderSlots() {
+  if (!META) return;
+  const n = nMajors(), extra = AILEAD.filter((l, k) => l && k >= n).length;
+  let h = "";
+  for (let k = 1; k < n; k++) {
+    const l = AILEAD[k] && leaderOf(AILEAD[k]);
+    h += `<span class="chip${l ? " on" : ""}" data-pick="1" data-slot="${k}">${k + 1} 号位：${l ? esc(`${l.leader_zh}（${l.civ_zh}）`) + ` <b data-slotclear="${k}" title="改回随机">✕</b>` : "随机"}</span>`;
+  }
+  $("#ai-slots").innerHTML = h + (extra ? `<div class="warn">现在只有 ${n} 个文明，后面 ${extra} 个位置上选的领袖不算；文明数加回来就恢复。</div>` : "");
+  const used = slotsUsed().filter(Boolean).length;
+  $("#ai-sum").textContent = used ? `已指定 ${used} 个` : "全部随机";
+}
+function setSlot(k, l) { AILEAD[k] = l; for (let i = 0; i < k; i++) AILEAD[i] = AILEAD[i] || ""; PLAYERS_DROPPED = []; renderSlots(); scheduleCheck(); }
+// a leader (or another persona of it) and a civilization can be used once: those of the other slots are not offered
+function renderSlotPicker() {
+  const q = $("#picker-q").value.trim();
+  const others = [LEADER].concat(slotsUsed().filter((_, i) => i + 1 !== PICKER.slot)).filter(Boolean).map(leaderOf).filter(Boolean);
+  const items = META.leaders.filter(l => !others.some(o => o.leader_group === l.leader_group || o.civ_group === l.civ_group) && leaderHit(q, l));
+  $("#picker-list").innerHTML = (q ? "" : '<div class="pi" data-pv=""><b>随机</b></div>') +
+    (items.map(l => `<div class="pi" data-pv="${esc(l.leader)}"><b>${esc(l.leader_zh)}</b> <span class="muted">${esc(l.civ_zh)}</span></div>`).join("") || '<div class="muted">没有匹配项</div>');
+}
+$("#ai-slots").addEventListener("click", e => {
+  if (e.target.dataset.slotclear) { setSlot(+e.target.dataset.slotclear, ""); return; }
+  const b = e.target.closest("[data-slot]"); if (b) openPicker(b, 0, null, null, +b.dataset.slot);
+});
+$("#ai-clear").addEventListener("click", () => { AILEAD = []; setSlot(0, ""); });
+function renderPlayersMsg() {
+  const s = (CHECK && CHECK.setup) || {};
+  $("#players-msg").innerHTML = (PLAYERS_DROPPED.length ? `<div class="warn">当前的游戏数据里没有，已去掉：${esc(PLAYERS_DROPPED.join("、"))}</div>` : "") +
+    (s.problem ? `<div class="bad">⚠ ${esc(s.problem)}</div>` : "") + (s.note ? `<div class="warn">${esc(s.note)}</div>` : "");
+}
+// stored / imported settings; names this machine's game data does not have are dropped and named
+function applyPlayers(r) {
+  EXCL = uniq(r.exclude_city_states); AILEAD = [""].concat(Array.isArray(r.ai_leaders) ? r.ai_leaders.map(x => x || "") : []);
+  PLAYERS_DROPPED = [];
+  if (META.city_states.length) EXCL = EXCL.filter(c => META.city_states.some(x => x.civ === c) || !PLAYERS_DROPPED.push(c));
+  if (META.leaders.length) AILEAD = AILEAD.map((l, k) => !l || leaderOf(l) ? l : (PLAYERS_DROPPED.push(`${k + 1} 号位 ${l}`), ""));
+  renderExcl(); renderSlots(); renderPlayersMsg();
+  $("#ex-box").open = EXCL.length > 0; $("#ai-box").open = slotsUsed().length > 0;
+}
 function renderCS() {
   if (!META) return;
-  const q = $("#cs-q").value.trim().toLowerCase();
-  const avail = META.city_states.filter(c => !KEYCS.includes(c.civ) && (!q || (c.zh + c.civ).toLowerCase().includes(q)));
+  const q = $("#cs-q").value.trim();
+  const avail = META.city_states.filter(c => !KEYCS.includes(c.civ) && !EXCL.includes(c.civ) && csHit(q, c));
   $("#cs-list").innerHTML = avail.slice(0, q ? 200 : 40).map(c => `<span class="chip" data-cs="${esc(c.civ)}">${esc(c.zh)}</span>`).join("") +
     (!q && avail.length > 40 ? `<span class="muted">…共 ${avail.length} 个，输入搜索</span>` : "");
   $("#cs-sel").innerHTML = KEYCS.length ? KEYCS.map(k => { const c = META.city_states.find(x => x.civ === k);
@@ -607,8 +720,8 @@ function renderCS() {
   if (META && META.rule_ui) scheduleCheck();
 }
 $("#cs-q").addEventListener("input", renderCS);
-$("#cs-list").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS = uniq(KEYCS.concat([c])); renderCS(); } });
-$("#cs-sel").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS = KEYCS.filter(x => x !== c); renderCS(); } });
+$("#cs-list").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS = uniq(KEYCS.concat([c])); renderCS(); renderExcl(); } });
+$("#cs-sel").addEventListener("click", e => { const c = e.target.dataset.cs; if (c) { KEYCS = KEYCS.filter(x => x !== c); renderCS(); renderExcl(); } });
 $$("input[name=seedmode]").forEach(r => r.addEventListener("change", seedModeUI));
 function seedModeUI() {
   const m = ($("input[name=seedmode]:checked") || {}).value;
@@ -617,7 +730,9 @@ function seedModeUI() {
 // ---- advanced-setup map options (META.scripts[i].options, from the game's configuration data: mapgen/mapopts.py)
 // OPTS = {ConfigurationId: value} of the non-default choices; kept across script changes for ids the new script offers.
 let OPTS = {};
-const OPT_NOTE = "未与实机对比";
+const OPT_NOTE = "未与实机对比";      // game modes only; map options are compared with the real GameCore offline
+const OPT_TAG = '<span class="opttag">非默认</span>';
+const OPTS_HOW = "开局时在游戏的“高级设置”里设成一样，否则同一对种子开出来的不是这张图。";
 function scriptOptions() { const s = (META.scripts || []).find(x => x.script === $("#r-script").value); return (s && s.options) || []; }
 function optsText(opts, list) {
   return list.filter(o => opts[o.id] !== undefined && opts[o.id] !== o.default).map(o => {
@@ -634,7 +749,7 @@ function renderOpts(openIfChanged) {
       `</select>${o.hint ? ` <span class="muted">${esc(o.hint)}</span>` : ""}</td></tr>`;
   }).join("") : `<tr><td class="muted">这个地图脚本没有可调的高级设置（游戏里也没有）。</td></tr>`;
   const t = optsText(OPTS, list);
-  $("#r-opts-sum").innerHTML = t ? `<span class="opttag">${OPT_NOTE}</span> 非默认：${esc(t)}` : "全部默认";
+  $("#r-opts-sum").innerHTML = t ? `${OPT_TAG} ${esc(t)}` : "全部默认";
   if (openIfChanged !== false) $("#r-opts-box").open = !!t;
 }
 $("#r-opts").addEventListener("change", e => {
@@ -677,9 +792,11 @@ $("#r-modes").addEventListener("change", e => {
 });
 function readRequest() {
   const mode = ($("input[name=seedmode]:checked") || {}).value || "random";
+  const ai = slotsUsed();
   return {script: $("#r-script").value, size: $("#r-size").value, majors: $("#r-majors").value, city_states: $("#r-cs").value,
           human: LEADER, workers: $("#r-workers").value, map_options: Object.assign({}, OPTS), game_modes: curModes(),
           seeds: {mode, count: $("#r-count").value, map_seed: $("#r-mapseed").value, pairs_text: $("#r-pairs").value, pairs_order: "game_map"},
+          ...(EXCL.length ? {exclude_city_states: EXCL.slice()} : {}), ...(ai.length ? {ai_leaders: ai} : {}),
           filter: readFilter()};
 }
 // seed list of a saved request, game seed first; requests saved before 0.5.0 had the map seed first
@@ -705,7 +822,7 @@ function applyRequest(r) {
   RULES = rowsFromSpec(f.rules || []);
   KEYCS = uniq(f.key_city_states);   // older saves may hold one city state several times
   TRIAL = null; renderTrial();
-  seedModeUI(); if (META) { renderLeaders(); renderCS(); renderRules(); scheduleCheck(); }
+  seedModeUI(); if (META) { applyPlayers(r); renderLeaders(); renderCS(); renderRules(); scheduleCheck(); }
   if (f.upgrade_error) setMsg($("#rule-msg"), "旧版条件无法转换（" + f.upgrade_error + "），已清空条件", false);
   else if (f.upgraded) setMsg($("#rule-msg"), "旧版筛选条件已自动转换为条件规则（含原评分权重对应的加分条件）", true);
   else setMsg($("#rule-msg"), "", true);
@@ -796,11 +913,12 @@ $("#run-start").addEventListener("click", async () => {
 
 // ------------------------------------------------------------------ runs & results
 let CUR = null, ROWS = [], RUNINFO = null, POLL = null, SORT = {key: "score", asc: false}, RSTATS = null;
+const PLAYERS_HOW = "开局时必须在游戏里设成一样：排除同样的城邦，领袖放在同样的位置（你是 1 号位，其他文明从上到下是 2 号位、3 号位……），否则同一对种子开出来的不是这张图。";
 const STATUS_ZH = {running: "运行中", done: "已完成", stopped: "已停止", interrupted: "已中断（可继续）", failed: "失败", unknown: "未知"};
 async function loadRuns() {
   const j = await api("/api/runs");
   const sel = $("#run-sel");
-  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${r.map_options_text ? "[高级设置] " : ""}${r.game_modes_text ? "[游戏模式] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
+  sel.innerHTML = j.runs.map(r => `<option value="${esc(r.id)}">${esc(r.created)} · ${r.experimental ? "[原版·试验性] " : ""}${r.map_options_text ? "[高级设置] " : ""}${r.game_modes_text ? "[游戏模式] " : ""}${r.players_text ? "[指定城邦/领袖] " : ""}${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · ${r.progress.done}/${r.progress.total} · 通过 ${r.progress.passed} · ${esc(STATUS_ZH[r.status] || r.status)}</option>`).join("") ||
     "<option value=''>（还没有批次）</option>";
   if (!CUR && j.runs.length) CUR = j.runs[0].id;
   if (CUR) sel.value = CUR;
@@ -828,11 +946,11 @@ async function pollRun(reset) {
   if (opt && opt.value === id) opt.textContent = opt.textContent.replace(/ · \d+\/\d+ · 通过 \d+ · [^·]+$/, ` · ${p.done}/${p.total} · 通过 ${p.passed} · ${STATUS_ZH[r.status] || r.status}`);
   $("#run-exp").innerHTML = r.experimental ? `<div class="profile exp"><b>原版模式（风云变幻，没有启用和而不同）</b><span class="exptag">${EXP_NOTE}</span>
     原版模式已和实机逐格对比过 2 局（大陆、小），完全一致；其他地图和尺寸还没有对比过。</div>` : "";
-  $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}${r.experimental ? `<span class="exptag">原版·试验性</span>` : ""}${r.map_options_text ? `<span class="opttag">高级设置·${OPT_NOTE}</span>` : ""}</div>
-    ${r.map_options_text ? `<div class="profile exp"><b>高级设置（非默认）：${esc(r.map_options_text)}</b> <span class="opttag">${OPT_NOTE}</span>
-      开局时在游戏的“高级设置”里设成一样。默认设置已和实机逐格对比过，非默认设置还没有，地图可能和游戏里不同。</div>` : ""}
+  $("#run-head").innerHTML = `<div class="seeds">${esc(r.script_zh || r.script)} · ${esc(r.size_zh || r.size)} · 我的领袖 ${esc(r.human_zh || "随机")}${r.experimental ? `<span class="exptag">原版·试验性</span>` : ""}${r.map_options_text ? `<span class="opttag">高级设置·非默认</span>` : ""}</div>
+    ${r.map_options_text ? `<div class="profile exp"><b>高级设置（非默认）：${esc(r.map_options_text)}</b><br>${OPTS_HOW}</div>` : ""}
     ${r.game_modes_text ? `<div class="profile exp"><b>游戏模式：${esc(r.game_modes_text)}</b>
       开局时在游戏设置里勾选同样的模式。</div>` : ""}
+    ${r.players_text ? `<div class="profile exp"><b>${esc(r.players_text)}</b><br>${PLAYERS_HOW}</div>` : ""}
     <div class="muted">条件：${esc(r.filter_text || "-")}</div>`;
   $("#pbar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   const eta = p.eta_s == null ? "" : ` · 预计剩余 ${p.eta_s >= 3600 ? (p.eta_s / 3600).toFixed(1) + " 小时" : Math.ceil(p.eta_s / 60) + " 分钟"}`;
@@ -1083,9 +1201,19 @@ function favMetrics(r) {
   if (m.strat) out.push("战略 " + stratText(m));
   return out.join(" · ");
 }
+// note, tags, seeds and the names shown, plus the English of those this machine's game data has
+function favTexts(f) {
+  const s = f.setup, r = f.result || {}, M = META || {}, find = (l, k, v) => (M[l] || []).find(x => x[k] === v) || {};
+  const ld = [s.human].concat(s.ai_leaders || []).filter(Boolean).map(k => find("leaders", "leader", k))
+    .concat((M.leaders || []).find(l => l.civ_zh === r.civ_zh && l.leader_zh === r.leader_zh) || []);
+  return [f.note, `${s.game_seed} ${s.map_seed}`, s.script_zh, s.size_zh, r.civ_zh, r.leader_zh].concat(f.tags || [],
+    [s.human_zh, f.players_text, f.map_options_text, f.game_modes_text].filter(Boolean).join("、").split(/[（）、；：]/),
+    find("scripts", "script", s.script).en, find("sizes", "type", s.size).en, ld.flatMap(l => [l.leader_en, l.civ_en]),
+    (s.exclude_city_states || []).concat(s.key_city_states || []).map(k => find("city_states", "civ", k).en));
+}
 function renderFavs() {
-  const q = $("#fav-q").value.trim().toLowerCase();
-  const list = FAVS.filter(f => !q || JSON.stringify([f.note, f.tags, f.setup, f.result && f.result.civ_zh]).toLowerCase().includes(q));
+  const q = $("#fav-q").value;
+  const list = FAVS.filter(f => searchHit(q, f, () => favTexts(f)));
   $("#fav-list").innerHTML = list.length ? `<tr><th><input type="checkbox" id="fav-all"></th><th>游戏种子 / 地图种子</th><th>地图</th><th>领袖 / 文明</th><th>模组适配</th><th>主要指标</th><th>备注 / 标签</th><th>收藏时间</th><th></th></tr>` + list.map(f => {
     const s = f.setup, r = f.result || {}, pair = `${s.game_seed} ${s.map_seed}`;
     const fp = f.map_fp_match === false ? `<div class="bad" title="收藏时的地图指纹 ${esc(f.map_fp)}，本机 ${esc(f.map_fp_local)}">⚠ ${esc(f.map_fp_text)}</div>` :
@@ -1093,7 +1221,7 @@ function renderFavs() {
     return `<tr data-fid="${esc(f.id)}"><td><input type="checkbox" data-fsel="${esc(f.id)}" ${FAVSEL.has(f.id) ? "checked" : ""}></td>
       <td class="seed">${esc(s.game_seed)} / ${esc(s.map_seed)} <button class="copy" data-copy="${esc(pair)}">复制</button><br>
         <button class="sharebtn" data-share="${esc(f.share)}" title="${esc(f.share)}">复制分享码</button></td>
-      <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span>${f.map_options_text ? `<br><span title="${OPT_NOTE}">高级设置：${esc(f.map_options_text)}</span> <span class="opttag">${OPT_NOTE}</span>` : ""}${f.game_modes_text ? `<br>游戏模式：${esc(f.game_modes_text)}` : ""}</td>
+      <td>${esc(s.script_zh || s.script)} · ${esc(s.size_zh || s.size)}<br><span class="muted">${esc(s.majors)} 文明 · ${esc(s.city_states)} 城邦</span>${f.map_options_text ? `<br><span title="${OPTS_HOW}">高级设置：${esc(f.map_options_text)}</span> ${OPT_TAG}` : ""}${f.game_modes_text ? `<br>游戏模式：${esc(f.game_modes_text)}` : ""}${f.players_text ? `<br><span title="${PLAYERS_HOW}">${esc(f.players_text)}</span>` : ""}</td>
       <td>${esc(s.human_zh || (s.human ? s.human : "随机"))}${r.civ_zh ? `<br><span class="muted">${esc(r.civ_zh)}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</span>` : ""}</td>
       <td>${esc(MODS_ZH(s.post_mods))}</td>
       <td class="fm">${esc(favMetrics(r)) || '<span class="muted">（分享码导入，打开报告后可见）</span>'}${fp}${f.filter_text ? `<details><summary class="muted">当时的条件</summary>${esc(f.filter_text)}</details>` : ""}</td>

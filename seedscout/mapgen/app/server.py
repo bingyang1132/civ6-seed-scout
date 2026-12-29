@@ -41,9 +41,10 @@ import paths  # noqa: E402
 import mapfp  # noqa: E402
 import mapopts  # noqa: E402  (mapgen/mapopts.py; paths put mapgen/ on sys.path)
 import gamemodes  # noqa: E402  (mapgen/gamemodes.py)
+import playersetup  # noqa: E402  (mapgen/playersetup.py)
 import validate  # noqa: E402
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -324,10 +325,6 @@ class App:
         """Validation + sentences + feasibility hints of a request's rule list (the request page calls this on
         every edit). Never raises for invalid rules: returns {"error"}."""
         req = req if isinstance(req, dict) else {}
-        try:
-            spec = self.build_filter(req.get("filter"))
-        except (filterspec.SpecError, ValueError) as e:
-            return {"ok": False, "error": str(e)}
         lists = self.meta()["lists"]
         sizes = {x["type"]: x for x in self.meta()["sizes"]}
         size = req.get("size") if req.get("size") in sizes else "MAPSIZE_HUGE"
@@ -337,28 +334,90 @@ class App:
                 return int(v)
             except (TypeError, ValueError):
                 return d
-        ctx = filterspec.hint_context(lists, size, num(req.get("majors"), (sizes.get(size) or {}).get("majors")),
-                                      num(req.get("city_states"), (sizes.get(size) or {}).get("city_states")),
-                                      spec["key_city_states"])
+        majors = num(req.get("majors"), (sizes.get(size) or {}).get("majors"))
+        css = num(req.get("city_states"), (sizes.get(size) or {}).get("city_states"))
+        # excluded city states and leaders of the other civilizations: checked even while a rule is invalid
+        setup, excluded, ai = {"problem": "", "note": ""}, [], []
+        try:
+            excluded, ai = self.player_setup(req, majors)
+            setup["note"] = self.few_city_states(excluded, css)
+        except ValueError as e:
+            setup["problem"] = str(e)
+        try:
+            spec = self.build_filter(req.get("filter"))
+            if not setup["problem"]:
+                self.check_excluded_keys(excluded, spec["key_city_states"])
+        except (filterspec.SpecError, ValueError) as e:
+            return {"ok": False, "error": str(e), "setup": setup}
+        ctx = filterspec.hint_context(lists, size, majors, css, spec["key_city_states"], excluded)
         import filters
-        return {"ok": True, "rules": spec["rules"], "texts": filterspec.rule_texts(spec, self.list_names()),
+        return {"ok": True, "setup": setup, "rules": spec["rules"], "texts": filterspec.rule_texts(spec, self.list_names()),
                 "hints": filterspec.hints(spec, ctx), "early": filters.early_rules(spec),
-                "key_cs": self.key_cs_info(spec["key_city_states"], ctx["majors"], req.get("human") or None,
-                                           ctx["city_states"])}
+                "key_cs": self.key_cs_info(spec["key_city_states"], ctx["majors"],
+                                           playersetup.n_fixed(req.get("human"), ai), ctx["city_states"], excluded)}
 
-    def key_filter(self, keys, majors, human, city_states):
+    def player_setup(self, req, majors):
+        """Excluded city states and leaders of the other civilizations of a request -> (sorted list, list by slot);
+        ([], []) when unused. ValueError (Chinese): unknown names, a slot the game does not have, a leader or
+        civilization used twice."""
+        excluded = playersetup.clean_excluded(req.get("exclude_city_states"))
+        ai = playersetup.clean_ai_leaders(req.get("ai_leaders"))
+        if excluded:
+            known = {c["civ"] for c in self.meta()["city_states"]}
+            bad = [c for c in excluded if c not in known]
+            if bad:
+                raise ValueError("要排除的城邦不在当前的游戏数据里：%s" % "、".join(bad[:6]))
+        if ai:
+            ld = {l["leader"]: l for l in self.meta()["leaders"]}
+            bad = ["%d 号位 %s" % (k + 2, l) for k, l in enumerate(ai) if l and l not in ld]
+            if bad:
+                raise ValueError("其他文明的领袖不在当前的游戏数据里：%s" % "、".join(bad[:6]))
+            playersetup.majors(None, ai, majors or 2)
+            dup = playersetup.conflicts(req.get("human"), ai,
+                                        {l: (e["leader_group"], e["civ_group"]) for l, e in ld.items()},
+                                        lambda l: "%s（%s）" % (ld[l]["leader_zh"], ld[l]["civ_zh"]) if l in ld else l)
+            if dup:
+                raise ValueError("；".join(dup) + "。游戏默认不允许重复的领袖和文明")
+        return excluded, ai
+
+    def check_excluded_keys(self, excluded, keys):
+        both = [k for k in keys or [] if k in set(excluded)]
+        if both:
+            zh = self.list_names()["city_states"]
+            raise ValueError("%s既是关键城邦又被排除，请去掉其中一处" % "、".join(zh.get(k, k) for k in both))
+
+    def few_city_states(self, excluded, city_states):
+        """Fewer city states left than asked for: allowed, as in the game (its setup screen warns, then creates only
+        those left)."""
+        left = len(self.meta()["city_states"]) - len(excluded)
+        if not excluded or city_states is None or left >= city_states:
+            return ""
+        return "排除后只剩 %d 个城邦，不够 %d 个：每局只会有这 %d 个（游戏里也是这样）" % (left, city_states, left) if left else \
+            "所有城邦都排除了：每局都没有城邦（游戏里也是这样）"
+
+    def players_text(self, setup):
+        """One line about the excluded city states and the leaders of the other civilizations; "" when unused."""
+        ex, ai = setup.get("exclude_city_states"), setup.get("ai_leaders")
+        if not ex and not ai:
+            return ""
+        zh = self.list_names()["city_states"]
+        ld = {l["leader"]: "%s（%s）" % (l["leader_zh"], l["civ_zh"]) for l in self.meta()["leaders"]}
+        return playersetup.text(ex, ai, lambda c: zh.get(c, c), lambda l: ld.get(l, l))
+
+    def key_filter(self, keys, majors, fixed, city_states, excluded=()):
         """keycs.KeyFilter of a request: this DB's city states (membership and counts only; the engines draw in
-        the DB's own order)."""
+        the DB's own order). fixed: number of civilizations with a chosen leader, the own one included."""
         kc = engine_mod.keycs_module()
-        return kc.KeyFilter(keys, [c["civ"] for c in self.meta()["city_states"]], majors, bool(human), city_states)
+        return kc.KeyFilter(keys, [c["civ"] for c in self.meta()["city_states"]], majors, fixed, city_states,
+                            excluded=excluded)
 
-    def key_cs_info(self, keys, majors, human, city_states):
+    def key_cs_info(self, keys, majors, fixed, city_states, excluded=()):
         """Hit rate / scan estimate of the key city states for the request page (None without keys):
         {"k", "take", "pool", "p", "attempts", "seconds", "problems": [refusals], "warn": text or None}."""
         if not keys:
             return None
         kc = engine_mod.keycs_module()
-        kf = self.key_filter(keys, majors, human, city_states)
+        kf = self.key_filter(keys, majors, fixed, city_states, excluded)
         out = kf.estimate()
         out["problems"] = kf.problems(self.list_names()["city_states"].get)
         out["warn"] = None
@@ -521,6 +580,7 @@ class App:
         human = req.get("human") or None
         if human is not None and human not in leaders:
             raise ValueError("未知领袖 %s" % human)
+        excluded, ai_leaders = self.player_setup(req, majors)
         sd = req.get("seeds") or {}
         mode = sd.get("mode")
         I32 = 2 ** 31
@@ -541,7 +601,8 @@ class App:
         # key city states: every map of the run contains all of them (seeds lacking one are not generated)
         keys = filt.get("key_city_states") or []
         if keys:
-            bad = self.key_filter(keys, majors, human, css).problems(list_names["city_states"].get)
+            self.check_excluded_keys(excluded, keys)
+            bad = self.key_filter(keys, majors, playersetup.n_fixed(human, ai_leaders), css, excluded).problems(list_names["city_states"].get)
             if bad:
                 raise ValueError("；".join(bad))
         # mod adaptations
@@ -561,11 +622,10 @@ class App:
         sp = {"profile": prof, "experimental": prof == "vanilla",
               "script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
               "majors": majors, "city_states": css, "human": human,
-              # non-default advanced-setup options only ({} = the game's defaults); non-default runs are marked
-              # 未与实机对比 (no capture with these options has been compared yet)
+              # non-default advanced-setup options only ({} = the game's defaults); shown with the run, its
+              # reports and favourites, to be set the same in the game; compared with the real GameCore offline
               "map_options": map_options,
               "map_options_text": mapopts.describe(map_options, scripts[script].get("options")),
-              "options_unverified": bool(map_options),
               # map-affecting game modes (vanilla only; [] = none); marked 未与实机对比 until a capture confirms them
               "game_modes": game_modes, "game_modes_text": gamemodes.describe(game_modes),
               "modes_unverified": any(not gamemodes.get(k)["verified"] for k in game_modes),
@@ -581,6 +641,13 @@ class App:
                         "gameplay_db": self.p("gameplay_db") if f["gameplay_db"]["ok"] else None,
                         "config_db": self.p("config_db") if f["config_db"]["ok"] else None},
               "request": req}
+        # only when used: a batch without them is stored exactly as before
+        if excluded:
+            sp["exclude_city_states"] = excluded
+        if ai_leaders:
+            sp["ai_leaders"] = ai_leaders
+        if excluded or ai_leaders:
+            sp["players_text"] = self.players_text(sp)
         return sp
 
 
@@ -648,6 +715,7 @@ class App:
         v["fp_match"] = None if not (cur and it.get("fingerprint")) else cur == it["fingerprint"]
         v["map_options_text"] = self.options_text(it["setup"])
         v["game_modes_text"] = gamemodes.describe(it["setup"].get("game_modes"))
+        v["players_text"] = self.players_text(it["setup"])
         return v
 
     def local_map_fp(self, setup):
@@ -687,6 +755,10 @@ class App:
             w.append("本机没有地图脚本 %s" % setup["script"])
         if setup.get("human") and setup["human"] not in {l["leader"] for l in meta["leaders"]}:
             w.append("本机没有领袖 %s" % setup["human"])
+        try:
+            self.player_setup(setup, setup["majors"])
+        except ValueError as e:
+            w.append(str(e))
         if setup.get("map_options") and setup["script"] in {s["script"] for s in meta["scripts"]}:
             try:
                 mapopts.validate(setup["map_options"], self.script_options(setup["script"]))
@@ -715,6 +787,7 @@ class App:
         st["human_zh"] = st.get("human_zh") or (ld.get(st["human"], st["human"]) if st.get("human") else "随机")
         st["map_options_text"] = self.options_text(st)
         st["game_modes_text"] = gamemodes.describe(st.get("game_modes"))
+        st["players_text"] = self.players_text(st)
 
     def regenerate(self, it):
         """Start a one-map run (built-in engine) reproducing a favourite. -> run_id"""
@@ -728,6 +801,7 @@ class App:
                "game_modes": list(st.get("game_modes") or []),
                "seeds": {"mode": "list", "pairs_text": "%d %d" % (st["map_seed"], st["game_seed"])},
                "filter": filt}
+        req.update({k: list(st[k]) for k in ("exclude_city_states", "ai_leaders") if st.get(k)})
         try:
             spec = self.build_run_spec(req)
         except (ValueError, filterspec.SpecError):

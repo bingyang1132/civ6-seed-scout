@@ -104,7 +104,7 @@ def game_modes_text(map_dir):
         return "、".join(str(k) for k in gm)
 
 
-def report(map_dir, spec, outdir, map_fp="", map_fp_note=""):
+def report(map_dir, spec, outdir, map_fp="", map_fp_note="", players_text=""):
     import filters
     import report_html
     A, md, ctx = _load(map_dir)
@@ -114,7 +114,7 @@ def report(map_dir, spec, outdir, map_fp="", map_fp_note=""):
     return report_html.write_report(ctx, a, outdir, filter_result=ev, experimental=data_profile(map_dir) == "vanilla",
                                     map_options_text=map_options_text(map_dir),
                                     game_modes_text=game_modes_text(map_dir),
-                                    map_fp=map_fp, map_fp_note=map_fp_note)
+                                    map_fp=map_fp, map_fp_note=map_fp_note, players_text=players_text)
 
 
 def main(argv=None):
@@ -128,6 +128,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--map-fp", default="", help="map fingerprint shown in the report")
     ap.add_argument("--map-fp-note", default="")
+    ap.add_argument("--players-text", default="", help="excluded city states and leaders of the other civilizations")
     a = ap.parse_args(argv)
     _setup(a.engine_dir)
     spec = _spec(a.filter)
@@ -138,7 +139,7 @@ def main(argv=None):
             json.dump(row, f, ensure_ascii=False)
         os.replace(tmp, a.out)
     else:
-        print(report(a.map, spec, a.out, a.map_fp, a.map_fp_note))
+        print(report(a.map, spec, a.out, a.map_fp, a.map_fp_note, a.players_text))
 
 
 if __name__ == "__main__":

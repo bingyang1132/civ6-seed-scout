@@ -30,6 +30,8 @@ XP2_ZH = {"Archipelago_XP2.lua": "群岛", "Primordial.lua": "原始", "Splinter
 SIZES = ["MAPSIZE_DUEL", "MAPSIZE_TINY", "MAPSIZE_SMALL", "MAPSIZE_STANDARD", "MAPSIZE_LARGE", "MAPSIZE_HUGE"]
 SIZE_ZH = {"MAPSIZE_DUEL": "决斗", "MAPSIZE_TINY": "极小", "MAPSIZE_SMALL": "小", "MAPSIZE_STANDARD": "标准",
            "MAPSIZE_LARGE": "大", "MAPSIZE_HUGE": "巨大"}
+SIZE_EN = {"MAPSIZE_DUEL": "Duel", "MAPSIZE_TINY": "Tiny", "MAPSIZE_SMALL": "Small", "MAPSIZE_STANDARD": "Standard",
+           "MAPSIZE_LARGE": "Large", "MAPSIZE_HUGE": "Huge"}
 # HD_CityStatesDiversity Core/PostConfig.sql (the setup screen default with HID); majors: vanilla MapSizes.
 HID_CITY_STATES = {"MAPSIZE_DUEL": 4, "MAPSIZE_TINY": 8, "MAPSIZE_SMALL": 12, "MAPSIZE_STANDARD": 16,
                    "MAPSIZE_LARGE": 20, "MAPSIZE_HUGE": 24}
@@ -41,8 +43,8 @@ def _ro(path):
     return engine_env.connect_ro(path)
 
 
-def _hid_texts(hid_dir):
-    """{LOC tag: zh text} from the HID mod's Configs/HD_Texts.sql (literal zh_Hans_CN tuples only)."""
+def _hid_texts(hid_dir, lang="zh_Hans_CN"):
+    """{LOC tag: text} from the HID mod's Configs/HD_Texts.sql (literal tuples only; English ones may have no language)."""
     p = os.path.join(hid_dir or "", "Configs", "HD_Texts.sql")
     out = {}
     try:
@@ -50,19 +52,20 @@ def _hid_texts(hid_dir):
             txt = f.read()
     except OSError:
         return out
-    for tag, text in re.findall(r'\(\s*"zh_Hans_CN"\s*,\s*"([A-Z0-9_]+)"\s*,\s*"((?:[^"]|"")*)"\s*\)', txt):
+    first = r'(?:"en_US"\s*,\s*)?' if lang == "en_US" else r'"%s"\s*,\s*' % lang
+    for tag, text in re.findall(r'\(\s*' + first + r'"([A-Z0-9_]+)"\s*,\s*"((?:[^"]|"")*)"\s*\)', txt):
         out[tag] = text.replace('""', '"')
     return out
 
 
-def _loc(loc_db, tags):
+def _loc(loc_db, tags, lang="zh_Hans_CN"):
     if not loc_db or not os.path.isfile(loc_db) or not tags:
         return {}
     try:
         con = _ro(loc_db)
         try:
-            q = "select Tag, Text from LocalizedText where Language='zh_Hans_CN' and Tag in (%s)" % ",".join("?" * len(tags))
-            return dict(con.execute(q, list(tags)).fetchall())
+            q = "select Tag, Text from LocalizedText where Language=? and Tag in (%s)" % ",".join("?" * len(tags))
+            return dict(con.execute(q, [lang] + list(tags)).fetchall())
         finally:
             con.close()
     except sqlite3.Error:
@@ -97,10 +100,11 @@ def map_scripts(hid_dir, loc_db=None, game_dir=None, config_db=None):
                 own[r.get("File")] = r.get("Name")
     except (OSError, ET.ParseError):
         pass
-    texts = _hid_texts(hid_dir)
+    texts, texts_en = _hid_texts(hid_dir), _hid_texts(hid_dir, "en_US")
     game = {e["file"]: e for e in vanilla_map_scripts(game_dir, config_db, loc_db)} if game_dir else {}
     fallback_tags = {f: "LOC_MAP_" + f[:-4].upper().replace("_XP2", "") for f in files}
     loc = _loc(loc_db, sorted(set(fallback_tags.values())))
+    loc_en = _loc(loc_db, sorted(set(fallback_tags.values())), "en_US")
     out = []
     for f in files:
         zh = None
@@ -112,17 +116,19 @@ def map_scripts(hid_dir, loc_db=None, game_dir=None, config_db=None):
         if not zh:
             zh = texts.get(fallback_tags[f] + "_NAME") or loc.get(fallback_tags[f])
         g = game.get(f) or {}
+        en = texts_en.get(own.get(f) or g.get("name_tag") or "") or (g.get("en") if f not in own else "") or \
+            texts_en.get(fallback_tags[f] + "_NAME") or loc_en.get(fallback_tags[f]) or ""
         out.append({"file": f, "script": "MOD:" + f, "zh": zh or XP2_ZH.get(f) or VANILLA_ZH.get(f) or f[:-4].replace("_", " "),
-                    "hid_own": f in own, "hid_version": f not in own, "group": "hid" if f in own or not g else "game",
-                    "supported": True, "reason": "", "sort": g.get("sort", 1)})
+                    "en": en, "hid_own": f in own, "hid_version": f not in own,
+                    "group": "hid" if f in own or not g else "game", "supported": True, "reason": "", "sort": g.get("sort", 1)})
     have = set(files)
     for f, g in game.items():
         if f in have:
             continue
         # a game script HID does not replace: the game's file, HID's Maps/Utility includes (spec MOD:, see above)
         out.append({"file": f, "script": "MOD:" + f, "zh": texts.get(g.get("name_tag") or "") or g["zh"],
-                    "hid_own": False, "hid_version": False, "group": "game", "supported": g["supported"],
-                    "reason": g["reason"], "sort": g["sort"]})
+                    "en": texts_en.get(g.get("name_tag") or "") or g["en"], "hid_own": False, "hid_version": False,
+                    "group": "game", "supported": g["supported"], "reason": g["reason"], "sort": g["sort"]})
     out.sort(key=lambda e: (not e["supported"],
                             FAVOURITES.index(e["file"]) if e["file"] in FAVOURITES else len(FAVOURITES),
                             e["group"] != "hid", e["sort"] if e["group"] == "game" else 0, e["zh"]))
@@ -150,7 +156,7 @@ def map_sizes(config_db=None, profile="hid"):
                 con.close()
         except sqlite3.Error:
             pass
-    return [{"type": s, "zh": SIZE_ZH[s], "majors": players[s], "city_states": cs[s]} for s in SIZES]
+    return [{"type": s, "zh": SIZE_ZH[s], "en": SIZE_EN[s], "majors": players[s], "city_states": cs[s]} for s in SIZES]
 
 
 # ------------------------------------------------------------------ vanilla (Gathering Storm) map scripts
@@ -244,6 +250,21 @@ def _dlc_zh_texts(game_dir, tags):
     return out
 
 
+def _dlc_en_texts(game_dir, tags):
+    """English text of the wanted tags, from the packs' Text\\en_US\\*ConfigText*.xml (rows without a language)."""
+    out = {}
+    rx = re.compile(r'<(?:Replace|Row)\s+Tag="([A-Z0-9_]+)"\s*>\s*<Text>([^<]*)</Text>')
+    for p in sorted(glob.glob(os.path.join(game_dir or "", "DLC", "*", "Text", "en_US", "*ConfigText*.xml"))) if tags else []:
+        if "scenario" in p.lower():
+            continue
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as f:
+                out.update((t, s.strip()) for t, s in rx.findall(f.read()) if t in tags)
+        except OSError:
+            continue
+    return out
+
+
 def _script_file(game_dir, f):
     """(physical path or '', engine spec) of a vanilla setup-screen map file."""
     base = os.path.basename(f.replace("\\", "/"))
@@ -299,21 +320,43 @@ def vanilla_map_scripts(game_dir, config_db=None, loc_db=None):
     tags = {n for _f, n, _s in ents if n}
     zh = _loc(loc_db, sorted(tags))
     zh.update({k: v for k, v in _dlc_zh_texts(game_dir, tags - set(zh)).items()})
+    en = _loc(loc_db, sorted(tags), "en_US")
+    en.update(_dlc_en_texts(game_dir, tags - set(en)))
     out = []
     for f, name, sort in ents:
         base = os.path.basename(f.replace("\\", "/"))
         path, spec = _script_file(game_dir, f)
         reason = VANILLA_UNSUPPORTED.get(base) or ("" if path else "游戏目录里没有这个脚本文件（相应的 DLC 没有安装？）")
         out.append({"file": base, "script": spec, "zh": zh.get(name) or VANILLA_ZH.get(base) or base[:-4].replace("_", " "),
-                    "supported": not reason, "reason": reason, "path": path, "sort": sort, "hid_own": False,
-                    "name_tag": name})
+                    "en": en.get(name) or "", "supported": not reason, "reason": reason, "path": path, "sort": sort,
+                    "hid_own": False, "name_tag": name})
     out.sort(key=lambda e: (not e["supported"],
                             VANILLA_FAVOURITES.index(e["file"]) if e["file"] in VANILLA_FAVOURITES else len(VANILLA_FAVOURITES),
                             e["sort"], e["zh"]))
     return out
 
 
+def _same_groups(con, sql):
+    """{type: smallest type of its group} of a table of equal pairs, transitive like the setup screen's own check
+    (SetupParameters.lua InsertIntoDuplicateBucket)."""
+    try:
+        pairs = con.execute(sql).fetchall()
+    except sqlite3.Error:
+        return {}
+    g = {x: x for p in pairs for x in p}
+    for _ in g:
+        for a, b in pairs:
+            g[a] = g[b] = min(g[a], g[b])
+    return g
+
+
+def en_of(names):
+    """type -> English name for the page's search, "" when there is none (l10n.Names.en_name)."""
+    return getattr(names, "en_name", None) or (lambda t: "")
+
+
 def leaders(gameplay_db, names=None):
+    """leader_group / civ_group: two civilizations of a game may share neither (playersetup.conflicts)."""
     if not gameplay_db or not os.path.isfile(gameplay_db):
         return []
     con = _ro(gameplay_db)
@@ -327,10 +370,13 @@ def leaders(gameplay_db, names=None):
             ocean = {r[0] for r in con.execute("select LeaderType from Leaders_XP2 where OceanStart=1")}
         except sqlite3.Error:
             pass
+        lg = _same_groups(con, "select LeaderType, OtherLeaderType from DuplicateLeaders")
+        cg = _same_groups(con, "select CivilizationType, OtherCivilizationType from DuplicateCivilizations")
     finally:
         con.close()
-    zh = (names.zh if names else (lambda t: t))
-    out = [{"leader": l, "civ": c, "leader_zh": zh(l), "civ_zh": zh(c), "ocean_start": l in ocean} for l, c in rows]
+    zh, en = (names.zh if names else (lambda t: t)), en_of(names)
+    out = [{"leader": l, "civ": c, "leader_zh": zh(l), "civ_zh": zh(c), "leader_en": en(l), "civ_en": en(c),
+            "ocean_start": l in ocean, "leader_group": lg.get(l, l), "civ_group": cg.get(c, c)} for l, c in rows]
     out.sort(key=lambda e: (e["civ_zh"], e["leader_zh"]))
     return out
 
@@ -355,7 +401,7 @@ def city_states(gameplay_db, names=None):
                                           "StartingCivilizationLevelType='CIVILIZATION_LEVEL_CITY_STATE' order by rowid")]
     finally:
         con.close()
-    zh = (names.zh if names else (lambda t: t))
-    out = [{"civ": c, "zh": zh(c)} for c in rows]
+    zh, en = (names.zh if names else (lambda t: t)), en_of(names)
+    out = [{"civ": c, "zh": zh(c), "en": en(c)} for c in rows]
     out.sort(key=lambda e: e["zh"])
     return out

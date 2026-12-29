@@ -100,6 +100,16 @@ def resolve_map_cfg_defaults(which, script_file):
     return out
 
 
+def offered_options(which, script_file):
+    """ConfigurationIds of the Advanced Setup options the setup screen has for the script. It writes no value for any
+    other one and wipes a left-over one (SetupParameters.lua, Config_ClearParameterValues), so a script that reads it
+    gets nil: HD's Seven_Seas.lua sea_level, the kelp of HD's OceanUtilities.lua rainfall on Shuffle."""
+    import mapopts
+    hid = os.path.dirname(_mod_maps()) if which == "MOD" else None
+    return {o["id"] for o in mapopts.options_for(script_file, _config_db(), env.current().get("game_dir"), hid,
+                                                 "hid" if hid else "vanilla")}
+
+
 FAST_TRAMPOLINE = os.environ.get("MAPGEN_SLOW_TRAMPOLINE") != "1"
 
 
@@ -269,10 +279,13 @@ class Session:
         resolved = resolve_map_cfg_defaults(which, name)
         self.map_cfg_source = {}
         base = {}
+        offered = offered_options(which, name) if set(DEFAULT_MAP_CFG) - set(resolved) else None
         for k, v in DEFAULT_MAP_CFG.items():
             if k in resolved:
                 base[k] = resolved[k][0]
                 self.map_cfg_source[k] = resolved[k][1]
+            elif offered is not None and k not in offered:
+                self.map_cfg_source[k] = "not offered by the setup screen: no value (nil), as in the game"
             else:
                 base[k] = v
                 self.map_cfg_source[k] = "session DEFAULT_MAP_CFG fallback"

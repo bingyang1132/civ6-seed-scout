@@ -22,6 +22,7 @@ import zlib
 
 import paths  # noqa: F401  (puts mapgen/ on sys.path)
 import gamemodes
+import playersetup
 
 EXT = ".civ6cfg"
 MAX_FILE = 2 * 1024 * 1024
@@ -159,9 +160,16 @@ def _names(v):
     return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
 
 
+POOL = "RANDOM_POOL"
+
+
 def _leader(p):
+    """Leader type, None = random, POOL = one of the two leader pools (the game then writes no name but the number
+    of the pool)."""
     v = p.get(key("LEADER_TYPE_NAME"))
-    return None if not isinstance(v, str) or v in ("", "RANDOM") else v
+    if not isinstance(v, str) or v in ("", "RANDOM"):
+        return POOL if p.get(key("LEADER_RANDOM_POOL_ID")) in (1, 2) else None
+    return POOL if v.startswith(POOL) else v
 
 
 def extract(c):
@@ -195,7 +203,8 @@ def extract(c):
             "majors": len(majors), "open": sum(s["status"] == 0 for s in slots),
             "humans": sum(s["status"] == 3 for s in slots),
             "leader": next((s["leader"] for s in majors if s["id"] == 0), None),
-            "ai_leaders": sum(bool(s["leader"]) for s in majors if s["id"] != 0),
+            # by position among the civilizations, like the slots of setup/resolve_players.py; closed slots do not count
+            "ai_leaders": [s["leader"] for s in majors if s["id"] != 0],
             "game_seed": _int(g.get(key("GAME_SYNC_RANDOM_SEED"))), "map_seed": _int(m.get(key("RANDOM_SEED"))),
             "modes": [x["key"] for x in gamemodes.MODES if g.get(key(x["config_id"])) == 1],
             "no_huts": g.get(key("GAME_NO_GOODY_HUTS")) == 1,
@@ -364,7 +373,7 @@ def to_request(x, meta):
     req["human"] = lead if known else ""
     if known:
         got.append("领袖 %s" % known["leader_zh"])
-    elif lead and lead.startswith("RANDOM_POOL"):
+    elif lead == POOL:
         left.append("领袖用的是“随机领袖池”，刷图器不支持，改成完全随机")
     elif lead:
         left.append("领袖 %s 不在当前的游戏数据里，改成随机" % lead[:60])
@@ -373,9 +382,27 @@ def to_request(x, meta):
     if req.get("map_options"):
         got.append("%d 项高级设置" % len(req["map_options"]))
     if x["humans"] > 1:
-        left.append("有 %d 名真人玩家，只带入了 1 号位的领袖" % x["humans"])
-    if x["ai_leaders"]:
-        left.append("%d 个其他玩家指定了领袖，刷图器里除了你都是随机" % x["ai_leaders"])
+        left.append("有 %d 名真人玩家，刷图器只按 1 号位一名玩家生成" % x["humans"])
+    names = {e["leader"]: e for e in meta["leaders"]}
+    ai, pools = [], []
+    for k, l in enumerate(x["ai_leaders"] if "majors" in req else [], 2):
+        if l == POOL:
+            pools.append("%d 号位" % k)
+        elif l and l not in names:
+            left.append("%d 号位的领袖 %s 不在当前的游戏数据里，改成随机" % (k, l[:60]))
+        elif l:
+            # only possible when the config allows duplicates; this tool does not
+            if playersetup.conflicts(req["human"], ai + [l], {n: (e["leader_group"], e["civ_group"]) for n, e in names.items()}):
+                left.append("%d 号位的领袖 %s 和前面的领袖或文明重复，改成随机" % (k, names[l]["leader_zh"]))
+            else:
+                ai += [l]
+                continue
+        ai.append("")
+    if pools:
+        left.append("%s用的是“随机领袖池”，刷图器不支持，改成完全随机" % "、".join(pools))
+    req["ai_leaders"] = playersetup.clean_ai_leaders(ai)
+    if req["ai_leaders"]:
+        got.append("其他文明的领袖 %d 个" % sum(bool(l) for l in ai))
     on = [m for m in gamemodes.MODES if m["key"] in x["modes"] and m["affects_map"]]
     if hid:
         if on:
@@ -386,9 +413,13 @@ def to_request(x, meta):
         got += [m["zh"] for m in on if m["key"] in req["game_modes"]]
         left += ["%s：%s" % (m["zh"], offered.get(m["key"], {}).get("problem") or "这台电脑上不能用")
                  for m in on if m["key"] not in req["game_modes"]]
-    if x["no_city_states"]:
-        zh = {c["civ"]: c["zh"] for c in meta["city_states"]}
-        left.append("排除的城邦（%s）：刷图器不能排除城邦" % _some([zh.get(c, c[:60]) for c in x["no_city_states"]]))
+    known_cs = {c["civ"] for c in meta["city_states"]}
+    req["exclude_city_states"] = sorted({c for c in x["no_city_states"] if c in known_cs})
+    if req["exclude_city_states"]:
+        got.append("排除 %d 个城邦" % len(req["exclude_city_states"]))
+    gone = [c[:60] for c in x["no_city_states"] if c not in known_cs]
+    if gone:
+        left.append("排除的城邦里有 %d 个不在当前的游戏数据里（%s）" % (len(gone), _some(gone)))
     if x["no_wonders"]:
         left.append("排除的自然奇观（%d 个）：刷图器按全部自然奇观生成" % len(x["no_wonders"]))
     if x["no_huts"]:

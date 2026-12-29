@@ -147,6 +147,7 @@ td, th { padding: 4px 8px; }
 .optsbox { margin-top: 8px; border-top: 1px solid #e3ddd0; padding-top: 6px; }
 .optsbox summary { cursor: pointer; }
 .optsbox .nondef { background: #fff3c4; }
+#ai-slots .chip.on { background: #fff3c4; } #ai-slots b { padding: 0 3px; } #ai-slots, #ai-clear { margin-top: 4px; } #ai-slots { max-height: none; }
 .opttag { background: #b5651d; color: #fff; border-radius: 3px; padding: 0 5px; font-size: 13px; font-weight: bold; margin-left: 4px; }
 /* errors of a run: summary box under the progress line, full text in a dialog */
 .errbox { background: #fdf0f0; border-left: 4px solid var(--bad); padding: 6px 12px; margin: 6px 0; font-size: 15px; max-width: 1480px; }

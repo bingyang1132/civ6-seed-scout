@@ -96,6 +96,8 @@ def run_report(version, engine_name, poll, meta, env, failure=None, log_text="",
                 sp.get("workers"), sp.get("profile") or "hid", sp.get("map_options_text") or "默认",
                 sp.get("game_modes_text") or "无",
                 sp.get("post_mods") or "auto", seeds))
+    if sp.get("players_text"):
+        L.append("%s [%s]" % (sp["players_text"], ",".join((sp.get("exclude_city_states") or []) + (sp.get("ai_leaders") or []))))
     L.append("进度：完成 %s/%s · 通过 %s · 跳过 %s · 出错 %s" % (
         prog.get("done"), prog.get("total"), prog.get("passed"), prog.get("skipped"), prog.get("errors")))
     L.append("数据：玩法数据库 %s · LEADER_VALUES 来源 %s%s" % (

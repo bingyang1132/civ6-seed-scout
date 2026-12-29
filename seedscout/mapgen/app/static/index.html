@@ -66,7 +66,7 @@
         <tr><th>地图尺寸</th><td><select id="r-size"></select></td></tr>
         <tr><th>文明数</th><td><input id="r-majors" type="number" min="2" max="24"> <span class="muted">默认随尺寸</span></td></tr>
         <tr><th>城邦数</th><td><input id="r-cs" type="number" min="0" max="40"> <span class="muted" id="r-cs-hint">默认随尺寸</span></td></tr>
-        <tr><th>我的领袖</th><td><input id="r-leader-q" placeholder="搜索领袖或文明（留空 = 随机）" autocomplete="off">
+        <tr><th>我的领袖</th><td><input id="r-leader-q" placeholder="中文、拼音或英文" title="搜索领袖或文明；不选 = 随机" autocomplete="off">
           <select id="r-leader" size="6"></select><div class="muted" id="r-leader-cur"></div></td></tr>
       </table>
       <details id="r-opts-box" class="optsbox"><summary><b>高级设置</b> <span id="r-opts-sum" class="muted"></span></summary>
@@ -77,6 +77,14 @@
       <div id="r-modes-box" class="optsbox hidden"><b>游戏模式</b> <span id="r-modes-sum" class="muted"></span>
         <p class="muted">只列会改变地图的模式（原版专用；和而不同模式不支持）。默认按上一局游戏的设置勾选；开局时在游戏设置里勾选同样的模式。</p>
         <div id="r-modes"></div><div id="r-modes-other" class="muted"></div></div>
+      <details id="ex-box" class="optsbox"><summary><b>排除城邦</b> <span id="ex-sum" class="muted"></span></summary>
+        <p class="muted">和游戏里选择城邦时去掉勾选一样，排除的城邦每张图都不会有。开局时在游戏里排除同样的城邦，否则种子对不上。</p>
+        <input id="ex-q" placeholder="中文、拼音或英文" title="搜索城邦" autocomplete="off"> <button id="ex-clear" type="button">清空</button>
+        <div id="ex-list" class="chips"></div><div id="ex-sel" class="chips sel"></div></details>
+      <details id="ai-box" class="optsbox"><summary><b>其他文明的领袖</b> <span id="ai-sum" class="muted"></span></summary>
+        <p class="muted">点一个位置选领袖。你是 1 号位，其他文明按游戏设置页从上到下是 2 号位、3 号位……开局时在游戏里把同样的领袖放在同样的位置，否则种子对不上。</p>
+        <div id="ai-slots" class="chips"></div><button id="ai-clear" type="button">全部改回随机</button></details>
+      <div id="players-msg"></div>
     </div>
     <div class="card">
       <h3>种子</h3>
@@ -94,7 +102,7 @@
   </div>
   <div class="card">
     <h3>筛选条件 <span class="muted">（条件同时满足 = 通过；“必须”不满足就淘汰，“加分”只影响排序）</span></h3>
-    <div class="cspick"><b>关键城邦（刷出的每张图都一定有）</b>：选上的城邦每张图都会出现，缺任何一个的种子在生成前就丢掉，拿到种子按默认设置开局即可（可选，默认不选；条件里“只算关键城邦”也指这份名单）。<input id="cs-q" placeholder="搜索城邦" autocomplete="off">
+    <div class="cspick"><b>关键城邦（刷出的每张图都一定有）</b>：选上的城邦每张图都会出现，缺任何一个的种子在生成前就丢掉，拿到种子按默认设置开局即可（可选，默认不选；条件里“只算关键城邦”也指这份名单）。<input id="cs-q" placeholder="中文、拼音或英文" title="搜索城邦" autocomplete="off">
       <div id="cs-list" class="chips"></div><div id="cs-sel" class="chips sel"></div><div id="cs-est" class="muted"></div></div>
     <div class="rtool"><button id="rule-add" class="primary">+ 添加条件</button>
       <select id="rule-tpl"><option value="">添加常用条件…</option></select>
@@ -145,12 +153,12 @@
 <section id="tab-fav" class="tab">
   <h2>收藏</h2>
   <p class="muted">在“运行与结果”的结果行或地图详情里点 ☆ 收藏。收藏单独保存在 <code id="fav-path"></code>，删除刷图批次不会丢失；
-    原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、种子、模组适配）重新生成同一张图。</p>
+    原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、排除的城邦、种子、模组适配）重新生成同一张图。</p>
   <div class="card sharebox">
     <h3>分享码</h3>
-    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入；带游戏模式的原版图是 <code>SS3:</code>，0.4.3 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
+    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入；带游戏模式的原版图是 <code>SS3:</code>，0.4.3 及更早的版本不能导入；排除了城邦或指定了其他文明领袖的图是 <code>SS4:</code>，0.5.0 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
       <b>前提：对方的模组组合（和而不同版本、其他模组）和游戏版本要和你相同</b>，否则地图会不一样；分享码里带有地图指纹，和你的不同时，导入会提醒是地图脚本不同还是游戏数据不同。</p>
-    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… / SS2:… / SS3:…），可以一行一个"></textarea><br>
+    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… / SS2:… / SS3:… / SS4:…），可以一行一个"></textarea><br>
     <button id="fav-code-import" class="primary">导入分享码</button>
   </div>
   <p>搜索：<input id="fav-q" placeholder="备注、标签、领袖、种子…" autocomplete="off">
@@ -195,7 +203,8 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<div id="picker" class="picker hidden"><input id="picker-q" placeholder="搜索（中文名或类型名）" autocomplete="off"><div id="picker-list"></div></div>
+<div id="picker" class="picker hidden"><input id="picker-q" placeholder="搜索（中文、拼音或英文）" autocomplete="off"><div id="picker-list"></div></div>
+<script src="/static/pinyin.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

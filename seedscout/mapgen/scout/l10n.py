@@ -323,6 +323,12 @@ class Names:
         e = self.types.get(typ) or {}
         return e.get("en") or _pretty(typ or "")
 
+    def en_name(self, typ):
+        """The English name for searching: "" when the text files have none (missing, a bare tag, not in Latin
+        letters); never made from the type."""
+        s = (self.types.get(typ) or {}).get("en") or ""
+        return "" if "LOC_" in s or not re.search(r"[A-Za-z]", s) else s
+
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):

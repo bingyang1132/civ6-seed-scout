@@ -121,6 +121,17 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(r["resources"]["default"], 3)
         self.assertEqual(list(self.ids("XP2:Rivers.lua", "vanilla")), ["resources", "start"])
 
+    def test_options_not_offered_are_nil(self):
+        """The engine gives the script no value for an option its setup screen does not have (Shuffle: world age)."""
+        import session
+        from unittest import mock
+        with mock.patch.object(session, "_config_db", lambda: self.cdb), \
+                mock.patch.object(session, "_mod_maps", lambda: os.path.join(self.hid, "Maps")), \
+                mock.patch.object(session.env, "current", lambda: {"game_dir": self.game}):
+            self.assertEqual(session.offered_options("MOD", "Shuffle.lua"), {"resources", "start"})
+            self.assertEqual(session.offered_options("MOD", "Rivers.lua"), {"sea_level", "resources", "start"})
+            self.assertEqual(session.offered_options("XP2", "Rivers.lua"), {"resources", "start"})
+
     def test_validate_and_describe(self):
         opts = mapopts.options_for("XP2:Continents.lua", self.cdb, self.game, self.hid, "hid")
         self.assertEqual(mapopts.validate(None, opts), {})

@@ -88,15 +88,16 @@ def scan_cap(p):
 
 
 class KeyFilter:
-    """keys: civ types that every game must contain. pool_all: Data.city_states (definition order)."""
+    """keys: civ types that every game must contain. pool_all: Data.city_states (definition order). fixed: number of
+    civilizations with a chosen leader, the player's included (True / False = only the player's); each saves two draws."""
 
-    def __init__(self, keys, pool_all, n_majors, human_fixed, city_states, excluded=()):
+    def __init__(self, keys, pool_all, n_majors, fixed, city_states, excluded=()):
         self.keys = list(dict.fromkeys(keys))
         ex = set(excluded or ())
         self.pool_all = list(pool_all)
         self.excluded = ex
         self.pool = [c for c in self.pool_all if c not in ex]
-        n_random = int(n_majors) - (1 if human_fixed else 0)
+        n_random = int(n_majors) - int(fixed)
         self.draw = Draw(self.pool, n_majors, n_random, city_states)
         self.take = self.draw.take
         self.city_states = int(city_states)
@@ -132,8 +133,9 @@ class KeyFilter:
             return out
         if len(self.keys) > self.take:
             if self.take < self.city_states:
-                out.append("选了 %d 个关键城邦，但每局最多只有 %d 个城邦（文明数加城邦数超过了游戏的玩家位置上限）"
-                           % (len(self.keys), self.take))
+                out.append("选了 %d 个关键城邦，但每局最多只有 %d 个城邦（%s）" % (
+                    len(self.keys), self.take, "可用的城邦只有这么多" if self.take == len(self.pool) else
+                    "文明数加城邦数超过了游戏的玩家位置上限"))
             else:
                 out.append("选了 %d 个关键城邦，但每局只有 %d 个城邦：请减少关键城邦或增加城邦数"
                            % (len(self.keys), self.take))
@@ -245,14 +247,20 @@ def selftest(db=None, seeds=20000, verbose=True):
     lv = [l for _c, l in data.all_majors]        # LEADER_VALUES do not change the number of draws
     rnd = random.Random(1)
     human = data.all_majors[0][1]
-    configs = [(12, None, 24), (12, human, 24), (8, None, 16), (6, human, 12), (2, None, 4), (24, None, 40),
-               (10, human, 0), (4, None, 99)]
+    configs = [(12, None, 24, 0), (12, human, 24, 0), (8, None, 16, 0), (6, human, 12, 0), (2, None, 4, 0),
+               (24, None, 40, 0), (10, human, 0, 0), (4, None, 99, 0), (12, human, 24, 4), (8, None, 16, 7)]
     bad = 0
-    for nmaj, hum, ncs in configs:
+    for nmaj, hum, ncs, nai in configs:
         excl = rnd.sample(data.city_states, 3) if nmaj == 8 else []
         majors = [{"leader": None} for _ in range(nmaj)]
         majors[0] = {"leader": hum, "human": True}
-        kf = KeyFilter([], data.city_states, nmaj, hum is not None, ncs, excluded=excl)
+        civs = {}
+        for c, l in data.all_majors[1:]:
+            civs.setdefault(c, l)
+        civs.pop(data.all_majors[0][0], None)
+        for k, l in zip(rnd.sample(range(1, nmaj), nai), rnd.sample(list(civs.values()), nai)):
+            majors[k] = {"leader": l}
+        kf = KeyFilter([], data.city_states, nmaj, (hum is not None) + nai, ncs, excluded=excl)
         n_ok = 0
         for _ in range(seeds):
             g = rnd.getrandbits(32)
@@ -268,8 +276,8 @@ def selftest(db=None, seeds=20000, verbose=True):
             else:
                 n_ok += 1
         if verbose:
-            print("majors %d human %s city states %d excluded %d: %d seeds identical" % (nmaj, hum or "RANDOM", ncs,
-                                                                                         len(excl), n_ok))
+            print("majors %d human %s other fixed leaders %d city states %d excluded %d: %d seeds identical" % (
+                nmaj, hum or "RANDOM", nai, ncs, len(excl), n_ok))
     kf = KeyFilter(data.city_states[:3], data.city_states, 12, False, 24)
     t = time.perf_counter()
     n = 50000
