@@ -634,16 +634,19 @@ $("#r-size").addEventListener("change", () => {
 // the key city-state estimate depends on the counts of majors and city states
 ["#r-majors", "#r-cs"].forEach(id => $(id).addEventListener("input", () => { renderSlots(); scheduleCheck(); }));
 function leaderLabel(l) { return `${l.leader_zh}（${l.civ_zh}）${l.ocean_start ? "（海上出生：有大洋的地图上出生在海里，按出生点筛选意义不大）" : ""}`; }
+const POOL_ZH = {RANDOM_POOL1: "领袖池 1", RANDOM_POOL2: "领袖池 2"};
+let POOLX = [[], []];          // leaders taken out of pool 1 and 2, as the game stores them; names this data lacks are kept
 function renderLeaders() {
   const q = $("#r-leader-q").value;
   const list = META.leaders.filter(l => leaderHit(q, l));
-  $("#r-leader").innerHTML = `<option value="">（随机）</option>` + list.map(l =>
+  $("#r-leader").innerHTML = `<option value="">（随机）</option>` + Object.keys(POOL_ZH).map(p =>
+    `<option value="${p}" ${p === LEADER ? "selected" : ""}>${POOL_ZH[p]}（只从池里随机）</option>`).join("") + list.map(l =>
     `<option value="${esc(l.leader)}" ${l.leader === LEADER ? "selected" : ""}>${esc(leaderLabel(l))}</option>`).join("");
   const cur = META.leaders.find(l => l.leader === LEADER);
-  $("#r-leader-cur").textContent = "当前：" + (cur ? leaderLabel(cur) : "随机");
+  $("#r-leader-cur").textContent = "当前：" + (cur ? leaderLabel(cur) : POOL_ZH[LEADER] || "随机");
 }
 $("#r-leader-q").addEventListener("input", renderLeaders);
-$("#r-leader").addEventListener("change", () => { LEADER = $("#r-leader").value; renderLeaders(); scheduleCheck(); });
+$("#r-leader").addEventListener("change", () => { LEADER = $("#r-leader").value; renderLeaders(); renderPools(); scheduleCheck(); });
 // ---- excluded city states and leaders of the other civilizations (mapgen/playersetup.py)
 // EXCL = [civ]; AILEAD[k] = leader of slot k (the game's list: slot 0 = the player = 1 号位), "" = random. Slots beyond
 // the number of civilizations are kept while the form is edited but not sent.
@@ -674,19 +677,44 @@ function renderSlots() {
   let h = "";
   for (let k = 1; k < n; k++) {
     const l = AILEAD[k] && leaderOf(AILEAD[k]);
-    h += `<span class="chip${l ? " on" : ""}" data-pick="1" data-slot="${k}">${k + 1} 号位：${l ? esc(`${l.leader_zh}（${l.civ_zh}）`) + ` <b data-slotclear="${k}" title="改回随机">✕</b>` : "随机"}</span>`;
+    const name = l ? `${l.leader_zh}（${l.civ_zh}）` : POOL_ZH[AILEAD[k]];
+    h += `<span class="chip${name ? " on" : ""}" data-pick="1" data-slot="${k}">${k + 1} 号位：${name ? esc(name) + ` <b data-slotclear="${k}" title="改回随机">✕</b>` : "随机"}</span>`;
   }
   $("#ai-slots").innerHTML = h + (extra ? `<div class="warn">现在只有 ${n} 个文明，后面 ${extra} 个位置上选的领袖不算；文明数加回来就恢复。</div>` : "");
   const used = slotsUsed().filter(Boolean).length;
   $("#ai-sum").textContent = used ? `已指定 ${used} 个` : "全部随机";
+  renderPools();
 }
+function renderPools() {
+  if (!META) return;
+  const q = $("#pool-q").value.trim(), slots = [LEADER].concat(slotsUsed()), sum = [];
+  Object.keys(POOL_ZH).forEach((p, i) => {
+    const out = new Set(POOLX[i]), n = META.leaders.filter(l => !out.has(l.leader)).length, uses = slots.filter(x => x === p).length;
+    const box = $("#pool-" + (i + 1)), old = box.querySelector(".chips"), top = old ? old.scrollTop : 0;
+    if (uses) sum.push(`${POOL_ZH[p]}：${n} 位，用于 ${uses} 个位置`);
+    box.innerHTML = `<p><b>${POOL_ZH[p]}</b> 已勾选 ${n} / ${META.leaders.length} · ${uses ? `用于 ${uses} 个位置` : "没有位置使用"}
+      <button type="button" data-poolall="${i}">全部勾选</button> <button type="button" data-poolnone="${i}">全部去掉</button></p><div class="chips">` +
+      (META.leaders.filter(l => leaderHit(q, l)).map(l => `<span class="chip${out.has(l.leader) ? "" : " on"}" data-pool="${i}" data-pl="${esc(l.leader)}">${esc(`${l.leader_zh}（${l.civ_zh}）`)}</span>`).join("") || '<span class="muted">没有匹配项</span>') + "</div>";
+    box.querySelector(".chips").scrollTop = top;
+  });
+  $("#pool-sum").textContent = sum.join("；") || "没有使用";
+}
+$("#pool-q").addEventListener("input", renderPools);
+$("#pool-box").addEventListener("click", e => {
+  const d = e.target.dataset, all = META ? META.leaders.map(l => l.leader) : [];
+  if (d.poolall != null) POOLX[+d.poolall] = [];
+  else if (d.poolnone != null) POOLX[+d.poolnone] = uniq(POOLX[+d.poolnone].concat(all));
+  else if (d.pl) { const i = +d.pool; POOLX[i] = POOLX[i].includes(d.pl) ? POOLX[i].filter(x => x !== d.pl) : POOLX[i].concat([d.pl]); }
+  else return;
+  renderPools(); scheduleCheck();
+});
 function setSlot(k, l) { AILEAD[k] = l; for (let i = 0; i < k; i++) AILEAD[i] = AILEAD[i] || ""; PLAYERS_DROPPED = []; renderSlots(); scheduleCheck(); }
 // a leader (or another persona of it) and a civilization can be used once: those of the other slots are not offered
 function renderSlotPicker() {
   const q = $("#picker-q").value.trim();
   const others = [LEADER].concat(slotsUsed().filter((_, i) => i + 1 !== PICKER.slot)).filter(Boolean).map(leaderOf).filter(Boolean);
   const items = META.leaders.filter(l => !others.some(o => o.leader_group === l.leader_group || o.civ_group === l.civ_group) && leaderHit(q, l));
-  $("#picker-list").innerHTML = (q ? "" : '<div class="pi" data-pv=""><b>随机</b></div>') +
+  $("#picker-list").innerHTML = (q ? "" : '<div class="pi" data-pv=""><b>随机</b></div>' + Object.keys(POOL_ZH).map(p => `<div class="pi" data-pv="${p}"><b>${POOL_ZH[p]}</b> <span class="muted">只从池里随机</span></div>`).join("")) +
     (items.map(l => `<div class="pi" data-pv="${esc(l.leader)}"><b>${esc(l.leader_zh)}</b> <span class="muted">${esc(l.civ_zh)}</span></div>`).join("") || '<div class="muted">没有匹配项</div>');
 }
 $("#ai-slots").addEventListener("click", e => {
@@ -702,11 +730,13 @@ function renderPlayersMsg() {
 // stored / imported settings; names this machine's game data does not have are dropped and named
 function applyPlayers(r) {
   EXCL = uniq(r.exclude_city_states); AILEAD = [""].concat(Array.isArray(r.ai_leaders) ? r.ai_leaders.map(x => x || "") : []);
+  POOLX = [0, 1].map(i => uniq((Array.isArray(r.leader_pools) ? r.leader_pools : [])[i]));
   PLAYERS_DROPPED = [];
   if (META.city_states.length) EXCL = EXCL.filter(c => META.city_states.some(x => x.civ === c) || !PLAYERS_DROPPED.push(c));
-  if (META.leaders.length) AILEAD = AILEAD.map((l, k) => !l || leaderOf(l) ? l : (PLAYERS_DROPPED.push(`${k + 1} 号位 ${l}`), ""));
+  if (META.leaders.length) AILEAD = AILEAD.map((l, k) => !l || POOL_ZH[l] || leaderOf(l) ? l : (PLAYERS_DROPPED.push(`${k + 1} 号位 ${l}`), ""));
   renderExcl(); renderSlots(); renderPlayersMsg();
   $("#ex-box").open = EXCL.length > 0; $("#ai-box").open = slotsUsed().length > 0;
+  $("#pool-box").open = [LEADER].concat(slotsUsed()).some(l => POOL_ZH[l]);
 }
 function renderCS() {
   if (!META) return;
@@ -797,6 +827,7 @@ function readRequest() {
           human: LEADER, workers: $("#r-workers").value, map_options: Object.assign({}, OPTS), game_modes: curModes(),
           seeds: {mode, count: $("#r-count").value, map_seed: $("#r-mapseed").value, pairs_text: $("#r-pairs").value, pairs_order: "game_map"},
           ...(EXCL.length ? {exclude_city_states: EXCL.slice()} : {}), ...(ai.length ? {ai_leaders: ai} : {}),
+          ...(POOLX.some(p => p.length) ? {leader_pools: POOLX.map(p => p.slice())} : {}),
           filter: readFilter()};
 }
 // seed list of a saved request, game seed first; requests saved before 0.5.0 had the map seed first
@@ -882,7 +913,7 @@ async function importConfig(body, name) {
     const left = j.left.concat(seeds && !j.seeds ? ["种子：配置里没有读到"] : []);
     $("#cfg-out").innerHTML = `<div class="cfgout"><div><b>${esc(name)}</b>：${esc(j.summary.concat(seeds && j.seeds ? ["种子一对"] : []).join("、"))}</div>` +
       li("没有带入：", left) + li("模组和现在启用的不同（刷图按现在启用的算）：", j.mods) + "</div>";
-    setMsg($("#cfg-msg"), "已导入", true);
+    setMsg($("#cfg-msg"), j.lost_leaders ? `已导入，但有 ${j.lost_leaders} 个领袖没有带入，见下方` : "已导入", !j.lost_leaders);
   } catch (e) { $("#cfg-out").innerHTML = ""; setMsg($("#cfg-msg"), e.message, false); }
   finally { b.disabled = false; }
 }
@@ -913,7 +944,7 @@ $("#run-start").addEventListener("click", async () => {
 
 // ------------------------------------------------------------------ runs & results
 let CUR = null, ROWS = [], RUNINFO = null, POLL = null, SORT = {key: "score", asc: false}, RSTATS = null;
-const PLAYERS_HOW = "开局时必须在游戏里设成一样：排除同样的城邦，领袖放在同样的位置（你是 1 号位，其他文明从上到下是 2 号位、3 号位……），否则同一对种子开出来的不是这张图。";
+const PLAYERS_HOW = "开局时必须在游戏里设成一样：排除同样的城邦，领袖放在同样的位置（你是 1 号位，其他文明从上到下是 2 号位、3 号位……），用到的领袖池勾选同样的领袖，否则同一对种子开出来的不是这张图。";
 const STATUS_ZH = {running: "运行中", done: "已完成", stopped: "已停止", interrupted: "已中断（可继续）", failed: "失败", unknown: "未知"};
 async function loadRuns() {
   const j = await api("/api/runs");

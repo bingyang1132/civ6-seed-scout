@@ -726,7 +726,7 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
                             % (saved["source_mtime"] or saved["created"]))
         elif live_ok and live_kind != "hid":
             warnings.append("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），也没有保存过和而不同数据："
-                            "现在不能刷图。请启用和而不同开一局（到第一回合即可），再回来点刷新。")
+                            "现在不能刷图。请启用和而不同开一局（到第一回合即可），再回来点“重新检测”。")
     else:
         warnings.append("当前是原版模式（%s）：使用游戏自带的风云变幻地图脚本和原版数据。原版模式是试验性的，"
                         "已和实机逐格对比过 2 局（大陆、小），完全一致；其他地图和尺寸还没有对比过。" % why)
@@ -737,7 +737,7 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
         elif live_ok and live_kind != "vanilla":
             warnings.append("游戏当前的缓存数据库不是原版风云变幻的一局（游戏停在主菜单，或最近一局启用了和而不同），也没有保存过"
                             "原版数据：现在不能刷图。请在不启用和而不同的情况下（用现在的模组组合）选“风云变幻”规则开一局"
-                            "（到第一回合即可），再回来点刷新。")
+                            "（到第一回合即可），再回来点“重新检测”。")
     info["game_modes"] = game_modes_info(eff["gameplay_db"][0], profile, eff["game_dir"][0])
     if info["game_modes"]["note"]:
         warnings.append(info["game_modes"]["note"])

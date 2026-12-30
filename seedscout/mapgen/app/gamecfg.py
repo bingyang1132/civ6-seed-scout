@@ -160,16 +160,18 @@ def _names(v):
     return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
 
 
-POOL = "RANDOM_POOL"
+POOLS = playersetup.POOLS
+POOL_ID = {key("LEADER_RANDOM_POOL_%d" % (k + 1)): n for k, n in enumerate(POOLS)}     # LeaderRandomPoolTypes: name hashes
 
 
 def _leader(p):
-    """Leader type, None = random, POOL = one of the two leader pools (the game then writes no name but the number
-    of the pool)."""
+    """Leader type, None = random, one of POOLS = drawn from that leader pool (the game then writes no name but the
+    pool's id, which is the hash of its name)."""
     v = p.get(key("LEADER_TYPE_NAME"))
     if not isinstance(v, str) or v in ("", "RANDOM"):
-        return POOL if p.get(key("LEADER_RANDOM_POOL_ID")) in (1, 2) else None
-    return POOL if v.startswith(POOL) else v
+        i = p.get(key("LEADER_RANDOM_POOL_ID"))
+        return POOL_ID.get(i & 0xFFFFFFFF) if isinstance(i, int) else None
+    return v
 
 
 def extract(c):
@@ -205,6 +207,7 @@ def extract(c):
             "leader": next((s["leader"] for s in majors if s["id"] == 0), None),
             # by position among the civilizations, like the slots of setup/resolve_players.py; closed slots do not count
             "ai_leaders": [s["leader"] for s in majors if s["id"] != 0],
+            "pools": [_names(g.get(key("LEADER_POOL_%d" % k))) for k in (1, 2)],       # leaders taken out of each
             "game_seed": _int(g.get(key("GAME_SYNC_RANDOM_SEED"))), "map_seed": _int(m.get(key("RANDOM_SEED"))),
             "modes": [x["key"] for x in gamemodes.MODES if g.get(key(x["config_id"])) == 1],
             "no_huts": g.get(key("GAME_NO_GOODY_HUTS")) == 1,
@@ -320,9 +323,11 @@ def _some(names, n=6):
     return "、".join(names[:n]) + (" 等 %d 个" % len(names) if len(names) > n else "")
 
 
-def to_request(x, meta):
-    """-> {"request": only the parts carried over, "seeds": {"game", "map"} | None, "summary": [text], "left": [text]}"""
-    req, left, got = {}, [], []
+def to_request(x, meta, data_note=""):
+    """-> {"request": only the parts carried over, "seeds": {"game", "map"} | None, "summary": [text], "left": [text],
+    "lost_leaders": number of chosen leaders the game data in use does not have}. data_note: how that data differs from
+    the enabled mods (server.data_note), shown when a leader is lost."""
+    req, left, got, lost = {}, [], [], []
     hid = meta["profile"] == "hid"
     if x["ruleset"] != RULESET:
         left.append("规则是“%s”，刷图器只按“风云变幻”生成"
@@ -370,13 +375,13 @@ def to_request(x, meta):
         left.append("城邦数没有读到，保持页面上原来的数字")
     lead = x["leader"]
     known = next((e for e in meta["leaders"] if e["leader"] == lead), None) if lead else None
-    req["human"] = lead if known else ""
-    if known:
+    req["human"] = lead if known or lead in POOLS else ""
+    if lead in POOLS:
+        got.append("你的领袖从“%s”里随机" % playersetup.POOL_ZH[lead])
+    elif known:
         got.append("领袖 %s" % known["leader_zh"])
-    elif lead == POOL:
-        left.append("领袖用的是“随机领袖池”，刷图器不支持，改成完全随机")
     elif lead:
-        left.append("领袖 %s 不在当前的游戏数据里，改成随机" % lead[:60])
+        lost.append("你的领袖 %s" % lead[:60])
     else:
         got.append("领袖随机")
     if req.get("map_options"):
@@ -384,12 +389,13 @@ def to_request(x, meta):
     if x["humans"] > 1:
         left.append("有 %d 名真人玩家，刷图器只按 1 号位一名玩家生成" % x["humans"])
     names = {e["leader"]: e for e in meta["leaders"]}
-    ai, pools = [], []
+    ai = []
     for k, l in enumerate(x["ai_leaders"] if "majors" in req else [], 2):
-        if l == POOL:
-            pools.append("%d 号位" % k)
-        elif l and l not in names:
-            left.append("%d 号位的领袖 %s 不在当前的游戏数据里，改成随机" % (k, l[:60]))
+        if l in POOLS:
+            ai += [l]
+            continue
+        if l and l not in names:
+            lost.append("%d 号位的 %s" % (k, l[:60]))
         elif l:
             # only possible when the config allows duplicates; this tool does not
             if playersetup.conflicts(req["human"], ai + [l], {n: (e["leader_group"], e["civ_group"]) for n, e in names.items()}):
@@ -398,11 +404,23 @@ def to_request(x, meta):
                 ai += [l]
                 continue
         ai.append("")
-    if pools:
-        left.append("%s用的是“随机领袖池”，刷图器不支持，改成完全随机" % "、".join(pools))
+    if lost:
+        left.insert(0, "%s：不在刷图器正在用的游戏数据里，暂时改成随机，刷出来的图会和这份配置开出来的不同。%s"
+                       "请用这份配置的模组开一局（到第一回合即可），在“设置 → 环境检测”点“重新检测”，再导入一次" % ("、".join(lost), data_note))
     req["ai_leaders"] = playersetup.clean_ai_leaders(ai)
     if req["ai_leaders"]:
-        got.append("其他文明的领袖 %d 个" % sum(bool(l) for l in ai))
+        n = playersetup.n_fixed("", ai)
+        if n:
+            got.append("其他文明的领袖 %d 个" % n)
+    try:
+        req["leader_pools"] = playersetup.clean_pools(x["pools"], req["human"], req["ai_leaders"])
+    except playersetup.SetupError:
+        req["leader_pools"] = playersetup.clean_pools([], req["human"], req["ai_leaders"])
+        left.append("随机领袖池的内容读不懂，按全部领袖生成")
+    for p, out in zip(POOLS, req["leader_pools"]):
+        if p in [req["human"]] + req["ai_leaders"]:
+            got.append("%s（%d 位领袖，用于 %d 个位置）" % (playersetup.POOL_ZH[p], len(set(names) - set(out)),
+                                                 ([req["human"]] + req["ai_leaders"]).count(p)))
     on = [m for m in gamemodes.MODES if m["key"] in x["modes"] and m["affects_map"]]
     if hid:
         if on:
@@ -426,7 +444,7 @@ def to_request(x, meta):
         left.append("关闭了部落村庄：刷图器按有村庄生成")
     g, m = x["game_seed"], x["map_seed"]
     return {"request": req, "seeds": None if g is None or m is None else {"game": g, "map": m},
-            "summary": got, "left": left}
+            "summary": got, "left": left, "lost_leaders": len(lost)}
 
 
 MAP_NAME_RX = re.compile(r"\bmaps?\b|\bterrain\b|地图|地形", re.I)

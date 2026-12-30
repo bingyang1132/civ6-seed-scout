@@ -35,6 +35,7 @@ import engine as engine_mod  # noqa: E402
 import favorites as fav  # noqa: E402
 import filterspec  # noqa: E402
 import gamecfg  # noqa: E402
+import lastgame  # noqa: E402
 import gamedata  # noqa: E402
 import hidmeta  # noqa: E402
 import paths  # noqa: E402
@@ -44,7 +45,7 @@ import gamemodes  # noqa: E402  (mapgen/gamemodes.py)
 import playersetup  # noqa: E402  (mapgen/playersetup.py)
 import validate  # noqa: E402
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -246,10 +247,10 @@ class App:
         if prof == "hid":
             raise ValueError("游戏当前的缓存数据库不含和而不同（游戏停在主菜单，或最近一局没有启用和而不同），刷图器也还没有保存过"
                              "和而不同数据，现在生成的图会和游戏里不一样。请启用和而不同开一局（到第一回合即可），"
-                             "再回到“设置 → 环境检测”点刷新。")
+                             "再回到“设置 → 环境检测”点“重新检测”。")
         raise ValueError("原版模式（没有启用和而不同）需要一局原版风云变幻的游戏数据，但游戏当前的缓存数据库不是（游戏停在主菜单，"
                          "或最近一局启用了和而不同），刷图器也还没有保存过原版数据。请在游戏里不启用和而不同（用现在的模组组合），"
-                         "选“风云变幻”规则开一局（到第一回合即可），再回到“设置 → 环境检测”点刷新。")
+                         "选“风云变幻”规则开一局（到第一回合即可），再回到“设置 → 环境检测”点“重新检测”。")
 
     require_hid_data = require_profile_data      # old name
 
@@ -292,7 +293,7 @@ class App:
         if g["ok"] and g["source"] == "manual":     # a manually set DB of another kind: last resort, as before
             return g["value"], c["value"]
         raise ValueError("这份采集是%s的一局，但现在没有%s的游戏数据：请用和采集时相同的模组组合开一局（到第一回合即可），"
-                         "再回到“设置 → 环境检测”点刷新。" % ((detect.PROFILE_ZH[kind],) * 2))
+                         "再回到“设置 → 环境检测”点“重新检测”。" % ((detect.PROFILE_ZH[kind],) * 2))
 
     def valid_lists(self):
         """{source: set of keys} of the meta lists (None when this DB has no such data) for rule validation."""
@@ -340,7 +341,9 @@ class App:
         setup, excluded, ai = {"problem": "", "note": ""}, [], []
         try:
             excluded, ai = self.player_setup(req, majors)
-            setup["note"] = self.few_city_states(excluded, css)
+            pools = playersetup.clean_pools(req.get("leader_pools"), req.get("human"), ai)
+            setup["note"] = "；".join(t for t in [self.few_city_states(excluded, css)] +
+                                     self.few_leaders(req.get("human"), ai, pools) if t)
         except ValueError as e:
             setup["problem"] = str(e)
         try:
@@ -369,7 +372,7 @@ class App:
                 raise ValueError("要排除的城邦不在当前的游戏数据里：%s" % "、".join(bad[:6]))
         if ai:
             ld = {l["leader"]: l for l in self.meta()["leaders"]}
-            bad = ["%d 号位 %s" % (k + 2, l) for k, l in enumerate(ai) if l and l not in ld]
+            bad = ["%d 号位 %s" % (k + 2, l) for k, l in enumerate(ai) if l and l not in ld and l not in playersetup.POOLS]
             if bad:
                 raise ValueError("其他文明的领袖不在当前的游戏数据里：%s" % "、".join(bad[:6]))
             playersetup.majors(None, ai, majors or 2)
@@ -395,14 +398,29 @@ class App:
         return "排除后只剩 %d 个城邦，不够 %d 个：每局只会有这 %d 个（游戏里也是这样）" % (left, city_states, left) if left else \
             "所有城邦都排除了：每局都没有城邦（游戏里也是这样）"
 
+    def few_leaders(self, human, ai, pools):
+        """Leader pools with fewer free leaders than slots that use them: allowed, as in the game. -> [text]"""
+        out, slots = [], [human] + list(ai or [])
+        group = {l["leader"]: l["leader_group"] for l in self.meta()["leaders"]}
+        taken = {group.get(l) for l in slots if l}
+        for p, removed in zip(playersetup.POOLS, pools or ()):
+            n, left = slots.count(p), len({g for l, g in group.items() if l not in set(removed)} - taken)
+            if n and removed and left < n:
+                zh = playersetup.POOL_ZH[p]
+                out.append("“%s”里没有可用的领袖，用它的位置会从全部领袖里抽（游戏里也是这样）" % zh if not left else
+                           "“%s”里可用的领袖只有 %d 位，不够 %d 个位置：抽完后从全部领袖里抽（游戏里也是这样）" % (zh, left, n))
+        return out
+
     def players_text(self, setup):
-        """One line about the excluded city states and the leaders of the other civilizations; "" when unused."""
-        ex, ai = setup.get("exclude_city_states"), setup.get("ai_leaders")
-        if not ex and not ai:
+        """One line about the excluded city states, the leaders of the other civilizations and the leader pools; ""
+        when unused."""
+        ex, ai, pools = (setup.get(k) for k in ("exclude_city_states", "ai_leaders", "leader_pools"))
+        if not ex and not ai and not pools:
             return ""
         zh = self.list_names()["city_states"]
         ld = {l["leader"]: "%s（%s）" % (l["leader_zh"], l["civ_zh"]) for l in self.meta()["leaders"]}
-        return playersetup.text(ex, ai, lambda c: zh.get(c, c), lambda l: ld.get(l, l))
+        return playersetup.text(ex, ai, lambda c: zh.get(c, c), lambda l: ld.get(l, l), pools=pools,
+                                human=setup.get("human"), leaders=list(ld))
 
     def key_filter(self, keys, majors, fixed, city_states, excluded=()):
         """keycs.KeyFilter of a request: this DB's city states (membership and counts only; the engines draw in
@@ -578,9 +596,10 @@ class App:
         css = rint(req.get("city_states"), 0, 40, "城邦数", sizes[size]["city_states"])
         leaders = {l["leader"]: l for l in meta["leaders"]}
         human = req.get("human") or None
-        if human is not None and human not in leaders:
+        if human is not None and human not in leaders and human not in playersetup.POOLS:
             raise ValueError("未知领袖 %s" % human)
         excluded, ai_leaders = self.player_setup(req, majors)
+        leader_pools = playersetup.clean_pools(req.get("leader_pools"), human, ai_leaders)
         sd = req.get("seeds") or {}
         mode = sd.get("mode")
         I32 = 2 ** 31
@@ -629,7 +648,8 @@ class App:
               # map-affecting game modes (vanilla only; [] = none); marked 未与实机对比 until a capture confirms them
               "game_modes": game_modes, "game_modes_text": gamemodes.describe(game_modes),
               "modes_unverified": any(not gamemodes.get(k)["verified"] for k in game_modes),
-              "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human else "随机",
+              "human_zh": ("%s（%s）" % (leaders[human]["leader_zh"], leaders[human]["civ_zh"])) if human in leaders
+              else playersetup.POOL_ZH.get(human) or "随机",
               "seeds": seeds, "workers": workers, "filter": filt, "filter_text": filterspec.describe(filt, None, list_names),
               "require_keys": bool(keys),
               "key_names": {k: list_names["city_states"].get(k, k) for k in keys},
@@ -646,7 +666,9 @@ class App:
             sp["exclude_city_states"] = excluded
         if ai_leaders:
             sp["ai_leaders"] = ai_leaders
-        if excluded or ai_leaders:
+        if leader_pools:
+            sp["leader_pools"] = leader_pools
+        if excluded or ai_leaders or leader_pools:
             sp["players_text"] = self.players_text(sp)
         return sp
 
@@ -660,6 +682,13 @@ class App:
         items, more = gamecfg.list_configs(root, self.meta())
         return {"items": items, "more": more, "found": bool(root)}
 
+    def data_note(self):
+        """Chinese half sentence on the mods missing from the game data in use, or ''."""
+        r = self.env()["info"].get("last_game") or {}
+        if r.get("status") != "mismatch" or not r.get("missing_n"):
+            return ""
+        return "这份数据来自%s的一局，缺少你启用的 %s。" % (r.get("time") or "最近", lastgame._few(r["missing"], r["missing_n"]))
+
     def import_config(self, body):
         """One saved configuration -> what the request page fills in. body: {"id"} of the list, or {"data"} = the
         content of a file the user picked (base64)."""
@@ -670,8 +699,11 @@ class App:
                 raise ValueError("文件内容没有传完整，请重试")
         else:
             x = gamecfg.read_listed(self.saves_dir(), body.get("id"))
+        # without a game's data (never played with this mod set, the game sits in the main menu) no leader or city
+        # state is known: say so now instead of importing every chosen leader as "random"
+        self.require_profile_data()
         env = self.env()
-        out = gamecfg.to_request(x, self.meta())
+        out = gamecfg.to_request(x, self.meta(), self.data_note())
         user = env["fields"]["user_dir"]["value"]
         db = os.path.join(user, "Mods.sqlite") if user else ""
         out["mods"] = gamecfg.compare_mods(x, detect.enabled_mods(db), env["info"].get("map_mods"), detect.HID_GUID,
@@ -753,7 +785,7 @@ class App:
         w = []
         if setup["script"] not in {s["script"] for s in meta["scripts"]}:
             w.append("本机没有地图脚本 %s" % setup["script"])
-        if setup.get("human") and setup["human"] not in {l["leader"] for l in meta["leaders"]}:
+        if setup.get("human") and setup["human"] not in {l["leader"] for l in meta["leaders"]} | set(playersetup.POOLS):
             w.append("本机没有领袖 %s" % setup["human"])
         try:
             self.player_setup(setup, setup["majors"])
@@ -782,6 +814,7 @@ class App:
         sc = {x["script"]: x["zh"] for x in m["scripts"]}
         sz = {x["type"]: x["zh"] for x in m["sizes"]}
         ld = {x["leader"]: "%s（%s）" % (x["leader_zh"], x["civ_zh"]) for x in m["leaders"]}
+        ld.update(playersetup.POOL_ZH)
         st["script_zh"] = st.get("script_zh") or sc.get(st["script"], "")
         st["size_zh"] = st.get("size_zh") or sz.get(st["size"], "")
         st["human_zh"] = st.get("human_zh") or (ld.get(st["human"], st["human"]) if st.get("human") else "随机")
@@ -801,7 +834,7 @@ class App:
                "game_modes": list(st.get("game_modes") or []),
                "seeds": {"mode": "list", "pairs_text": "%d %d" % (st["map_seed"], st["game_seed"])},
                "filter": filt}
-        req.update({k: list(st[k]) for k in ("exclude_city_states", "ai_leaders") if st.get(k)})
+        req.update({k: list(st[k]) for k in ("exclude_city_states", "ai_leaders", "leader_pools") if st.get(k)})
         try:
             spec = self.build_run_spec(req)
         except (ValueError, filterspec.SpecError):

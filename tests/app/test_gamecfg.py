@@ -151,7 +151,7 @@ class MappingTest(unittest.TestCase):
         r = convert()
         self.assertEqual(r["request"], {"script": "MOD:Rivers.lua", "size": "MAPSIZE_HUGE", "majors": 3, "city_states": 24,
                                         "human": "LEADER_TRAJAN", "map_options": {"start": 1},
-                                        "exclude_city_states": [], "ai_leaders": []})        # empty: clears the page
+                                        "exclude_city_states": [], "ai_leaders": [], "leader_pools": []})        # empty: clears the page
         self.assertEqual(r["left"], [])
         self.assertEqual(r["seeds"], {"game": -593445348, "map": -593445347})
 
@@ -162,10 +162,11 @@ class MappingTest(unittest.TestCase):
                           "EXCLUDE_NATURAL_WONDERS": ["FEATURE_A"]},
                     slots=[slot(0, 3, "RANDOM_POOL1"), slot(1, 3), slot(2, 1, "LEADER_X"), slot(3, 0)])
         t = "\n".join(r["left"])
-        for w in ("标准规则", "尺寸", "启动位置", "随机领袖池", "2 名真人玩家", "3 号位的领袖 LEADER_X 不在", "1 个空位", "天启模式",
+        for w in ("标准规则", "尺寸", "启动位置", "2 名真人玩家", "3 号位的 LEADER_X：不在", "1 个空位", "天启模式",
                   "1 个不在当前的游戏数据里（CIVILIZATION_OTHER）", "自然奇观（1 个）", "部落村庄"):
             self.assertIn(w, t)
-        self.assertEqual((r["request"]["human"], r["request"]["majors"]), ("", 3))
+        self.assertEqual((r["request"]["human"], r["request"]["majors"]), ("RANDOM_POOL1", 3))
+        self.assertEqual(r["request"]["leader_pools"], [[], []])                  # a pool that was never edited
         self.assertEqual((r["request"]["exclude_city_states"], r["request"]["ai_leaders"]), (["CIVILIZATION_ZANZIBAR"], []))
         self.assertNotIn("game_modes", r["request"])
 
@@ -179,12 +180,22 @@ class MappingTest(unittest.TestCase):
         self.assertIn("其他文明的领袖 2 个", r["summary"])
 
     def test_leader_pools_and_duplicates(self):
-        pool = dict(slot(1, 1), LEADER_RANDOM_POOL_ID=1)          # as the game writes it: no name, the pool's number
-        r = convert(slots=[dict(slot(0, 3), LEADER_RANDOM_POOL_ID=2), pool, slot(2, 1, "LEADER_TRAJAN"), slot(3, 1, "LEADER_CAESAR"),
+        pool = dict(slot(1, 1), LEADER_RANDOM_POOL_ID=K("LEADER_RANDOM_POOL_1"))   # no name, the hash of the pool's name
+        self.assertEqual((K("LEADER_RANDOM_POOL_1"), K("LEADER_RANDOM_POOL_2")), (0xAA26C9A0, 0x332F981A))
+        self.assertEqual(G.read(config(slots=[slot(0, 1), dict(slot(1, 1), LEADER_RANDOM_POOL_ID=0)]))["ai_leaders"], [None])
+        r = convert(game={"LEADER_POOL_1": {1: "LEADER_SHAKA", 2: "LEADER_ELSEWHERE"}, "LEADER_POOL_2": {1: "LEADER_KUPE", 2: "LEADER_SHAKA"}},
+                    slots=[dict(slot(0, 3), LEADER_RANDOM_POOL_ID=K("LEADER_RANDOM_POOL_2")), pool, slot(2, 1, "LEADER_TRAJAN"), slot(3, 1, "LEADER_CAESAR"),
                            slot(4, 1, "LEADER_KUPE")])
-        self.assertEqual(r["request"]["ai_leaders"], ["", "LEADER_TRAJAN", "", "LEADER_KUPE"])
-        self.assertEqual(len(r["left"]), 3)
-        for w in ("领袖用的是“随机领袖池”", "2 号位用的是“随机领袖池”", "4 号位的领袖 恺撒 和前面的领袖或文明重复"):
+        self.assertEqual(r["request"]["ai_leaders"], ["RANDOM_POOL1", "LEADER_TRAJAN", "", "LEADER_KUPE"])
+        self.assertEqual((r["request"]["human"], r["request"]["leader_pools"]),
+                         ("RANDOM_POOL2", [["LEADER_ELSEWHERE", "LEADER_SHAKA"], ["LEADER_KUPE", "LEADER_SHAKA"]]))
+        self.assertIn("你的领袖从“领袖池 2”里随机", r["summary"])
+        self.assertIn("领袖池 1（3 位领袖，用于 1 个位置）", r["summary"])
+        self.assertIn("其他文明的领袖 2 个", r["summary"])
+        self.assertEqual(len(r["left"]), 1)
+        unused = convert(game={"LEADER_POOL_1": {1: "LEADER_SHAKA"}})
+        self.assertEqual(unused["request"]["leader_pools"], [])
+        for w in ("4 号位的领袖 恺撒 和前面的领袖或文明重复"):
             self.assertIn(w, "\n".join(r["left"]))
 
     def test_maps(self):
@@ -294,17 +305,31 @@ class FilesTest(unittest.TestCase):
 
             def env(self, refresh=False):
                 v = {"mods_dir": os.path.join(self.d, "Mods"), "user_dir": "", "workshop_dir": ""}
-                return {"fields": {k: {"value": x} for k, x in v.items()}, "info": {"map_mods": []}}
+                f = {k: {"value": x} for k, x in v.items()}
+                f["gameplay_db"] = {"value": "", "ok": True, "source": self.source}
+                return {"fields": f, "info": {"map_mods": [], "last_game": self.last}}
 
             def meta(self):
                 return meta()
         a = Fake(self.d)
+        a.source, a.last = "manual", None
         self.assertEqual(len(a.game_configs()["items"]), 3)
         r = a.import_config({"id": "Single/a.Civ6Cfg"})
         self.assertEqual(r, a.import_config({"data": base64.b64encode(config()).decode()}))
         self.assertEqual(r["mods"], [])
         for bad in ({}, {"id": "../x"}, {"data": "%%%"}, {"data": ""}, {"data": 5}):
             self.assertRaises(ValueError, a.import_config, bad)
+        # a leader the data in use lacks: counted, and the mods missing from that data are named
+        lost = {"data": base64.b64encode(config(slots=[slot(0, 1, "LEADER_X"), slot(1, 1, "LEADER_KUPE"), slot(2, 1, "LEADER_Y")])).decode()}
+        r = a.import_config(lost)
+        self.assertEqual((r["lost_leaders"], r["request"]["human"], r["request"]["ai_leaders"]), (2, "", ["LEADER_KUPE"]))
+        self.assertTrue(r["left"][0].startswith("你的领袖 LEADER_X、3 号位的 LEADER_Y：不在"))
+        a.last = {"status": "mismatch", "time": "T", "missing": ["MOD_M"], "missing_n": 1}
+        self.assertIn("这份数据来自T的一局，缺少你启用的 MOD_M。", a.import_config(lost)["left"][0])
+        # no game data of this mod set at all: refused, not imported with every leader random
+        a.source = "live"
+        with self.assertRaisesRegex(ValueError, "开一局"):
+            a.import_config(lost)
 
 
 if __name__ == "__main__":

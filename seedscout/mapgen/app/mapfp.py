@@ -520,7 +520,7 @@ def check(profile, game_dir, hid_dir, mods_dir, workshop_dir, gameplay_db, regis
         out["text"] = "文件比上次开局新：先进游戏开一局（到第一回合即可）再刷图"
         out["warnings"].append(
             "%s在上次开局之后更新过（地图相关的文件有 %d 个是新的），刷图器手里还是更新前的游戏数据，现在刷出的图会和游戏里不一样。"
-            "请先进游戏开一局（到第一回合即可），再回来点刷新。" % ("和而不同或改地图的模组" if profile == "hid" else "改地图的模组",
+            "请先进游戏开一局（到第一回合即可），再回来点“重新检测”。" % ("和而不同或改地图的模组" if profile == "hid" else "改地图的模组",
                                                     len(out["newer"])))
     if profile == "hid":
         out["unregistered"] = unregistered(hid_dir, registry, enabled_ids)

@@ -59,7 +59,7 @@ DEFAULT_FILTER = os.path.join(SCOUT, "filter_example.json")
 SIZES = {"duel": "MAPSIZE_DUEL", "tiny": "MAPSIZE_TINY", "small": "MAPSIZE_SMALL", "standard": "MAPSIZE_STANDARD",
          "std": "MAPSIZE_STANDARD", "large": "MAPSIZE_LARGE", "huge": "MAPSIZE_HUGE"}
 MASK = 0xFFFFFFFF
-PLAYER_KEYS = ("exclude_city_states", "ai_leaders")       # playersetup.py; in jobs and rows only when not empty
+PLAYER_KEYS = ("exclude_city_states", "ai_leaders", "leader_pools")       # playersetup.py; in jobs and rows only when not empty
 
 
 def s32(v):
@@ -138,14 +138,15 @@ def size_type(s):
     return SIZES.get(s.lower(), s.upper() if s.upper().startswith("MAPSIZE_") else s)
 
 
-def game_key(script, size, human, m, g, map_options=None, game_modes=None, excluded=None, ai_leaders=None):
+def game_key(script, size, human, m, g, map_options=None, game_modes=None, excluded=None, ai_leaders=None,
+             leader_pools=None):
     k = f"{script}|{size}|{human or 'RANDOM'}|{int(m) & MASK}|{int(g) & MASK}"
     if map_options:          # non-default advanced-setup options only: keys of default runs are unchanged
         import mapopts
         k += "|" + mapopts.format_map_options(map_options)
     if game_modes:           # map-affecting game modes (gamemodes.py) only when some are on
         k += "|modes=" + ",".join(game_modes)
-    return k + playersetup.key_suffix(excluded, ai_leaders)       # "" when both are empty
+    return k + playersetup.key_suffix(excluded, ai_leaders, leader_pools)       # "" when all are empty
 
 
 def map_name(script, size, m, g):
@@ -386,7 +387,7 @@ def make_pairs(a, rng):
 
 def iter_jobs(a, rng, G, done, gate=None, scan=None, counts=None, retry_errors=False):
     """Job dicts to generate and finished rows (dicts with "status": skipped / error) in seed order, lazily.
-    G: script, size, human, map_options, game_modes, ai_leaders (optional), nmaj, ncs, excl, data, lv, ocean, resolve, db, job
+    G: script, size, human, map_options, game_modes, ai_leaders, leader_pools (optional), nmaj, ncs, excl, data, lv, ocean, resolve, db, job
     (fields copied into every job). gate / scan: keycs.KeyFilter / keycs.ScanLog when every game must contain the
     key city states.
     counts (list of 3, updated): pairs seen, already done."""
@@ -395,11 +396,11 @@ def iter_jobs(a, rng, G, done, gate=None, scan=None, counts=None, retry_errors=F
     keys = gate.keys if gate is not None else []
     script, size, human, map_options = G["script"], G["size"], G["human"], G["map_options"]
     game_modes = G.get("game_modes") or []
-    excl, ai = G.get("excl") or [], G.get("ai_leaders") or []
-    majors = playersetup.majors(human, ai, G["nmaj"])
+    excl, ai, pools = G.get("excl") or [], G.get("ai_leaders") or [], G.get("leader_pools") or []
+    majors = playersetup.majors(human, ai, G["nmaj"], pools)
     seen = set()
     for m, g, checked in iter_pairs(a, rng, gate, scan.stats if scan else None):
-        key = game_key(script, size, human, m, g, map_options, game_modes, excl, ai)
+        key = game_key(script, size, human, m, g, map_options, game_modes, excl, ai, pools)
         if key in seen:
             continue
         seen.add(key)
@@ -430,6 +431,8 @@ def iter_jobs(a, rng, G, done, gate=None, scan=None, counts=None, retry_errors=F
             base["exclude_city_states"] = list(excl)
         if ai:
             base["ai_leaders"] = list(ai)
+        if pools:
+            base["leader_pools"] = [list(t) for t in pools]
         if miss:
             yield dict(base, status="skipped", db=G["db"], skip_reason="缺少关键城邦：" + "、".join(zh(k) for k in miss),
                        missing_key_city_states=miss)
@@ -560,10 +563,17 @@ def report_top(rows, n, spec, keys, player):
         ev = filters.evaluate(a, spec)
         gm = list(r.get("game_modes") or [])
         zh = _zh_names()
-        ps = playersetup.text(r.get("exclude_city_states"), r.get("ai_leaders"), zh, zh)
+        ps = playersetup.text(r.get("exclude_city_states"), r.get("ai_leaders"), zh, zh, pools=r.get("leader_pools"),
+                              human=r.get("human"), leaders=_all_leaders() if r.get("leader_pools") else ())
         p = report_html.write_report(ctx, a, r["dir"], filter_result=ev,
                                      game_modes_text=gamemodes.describe(gm) if gm else "", players_text=ps)
         print(f"report: map {r['map_seed']} game {r['game_seed']} score {r.get('score')} -> {p}")
+
+
+def _all_leaders():
+    import env
+    import resolve_players as RP
+    return sorted({l for _civ, l in RP.Data(env.current().require("gameplay_db")).all_majors})
 
 
 def _prepare_dbs(env, a):
@@ -640,6 +650,8 @@ def main():
     ap.add_argument("--city-states", type=int, default=None,
                     help="CITY_STATE_COUNT (default: HD_CityStatesDiversity default for the size, Huge 24)")
     ap.add_argument("--exclude-city-states", default="", help="comma list of CIVILIZATION_X that no game may contain")
+    ap.add_argument("--leader-pools", default="", help="leaders taken out of 随机领袖池 1 and 2, \"A,B|C\"; a slot uses a "
+                                                       "pool when its leader is RANDOM_POOL1 / RANDOM_POOL2")
     ap.add_argument("--ai-leaders", default="", help="leaders of the other civilizations by slot, comma list starting with "
                     'slot 1; empty = random, e.g. "LEADER_CYRUS,,LEADER_KUPE" = slots 1 and 3')
     ap.add_argument("--map-seeds", default=None, help='"1,2,3" / "100..199" / "random:50"')
@@ -734,8 +746,12 @@ def main():
         lv, lv_info = leader_values.auto(RP.default_gameplay_db(), a.leader_values)
         db_env["leader_values"] = {k: v for k, v in lv_info.items() if k != "tried"}
         _write_roll_env(a.out, db_env)
+        try:
+            pools = playersetup.clean_pools(a.leader_pools, human, ai_leaders)
+        except playersetup.SetupError as e:
+            ap.error(str(e))
         for l in [human] + ai_leaders:
-            if l and l not in data.civs_of_leader:
+            if l and l not in playersetup.POOLS and l not in data.civs_of_leader:
                 ap.error(f"unknown leader {l}")
         bad = [c for c in excl if c not in data.city_states]
         if bad:
@@ -767,7 +783,7 @@ def main():
                   "row without a hit" % (",".join(keys), est["take"], est["pool"], est["p"], gate.cap), flush=True)
         n_req = [0, 0, 0]          # pairs seen, already done, submitted
         G = dict(script=script, size=size, human=human, map_options=map_options, game_modes=game_modes, nmaj=nmaj,
-                 ncs=ncs, excl=excl, ai_leaders=ai_leaders,
+                 ncs=ncs, excl=excl, ai_leaders=ai_leaders, leader_pools=pools,
                  data=data, lv=lv, ocean=ocean, resolve=RP.resolve, db=db_env["db"],
                  job=dict(spec=spec, keys=keys, player=player, out=os.path.abspath(a.out), keep_all=a.keep_all,
                           post_mods=a.post_mods, mod_list=mod_list, db=db_env["db"], map_options=map_options,

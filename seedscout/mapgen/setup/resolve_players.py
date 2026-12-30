@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import config_sources  # noqa: E402
 import env  # noqa: E402
 import leader_values  # noqa: E402
+import playersetup  # noqa: E402
 
 # Fixture of the selftest (the logged 2026-12-10 19:56 game); NOT the default for other runs (see leader_values.py)
 FIXTURE_LEADER_VALUES = os.path.join(HERE, "leader_values_default.json")
@@ -135,11 +136,37 @@ def pick_distinct_civ(pv, players, data, rng):
     cand = [i for i, (civ, l) in enumerate(pv)
             if not _leader_in_use(l, players, data) and not _civ_in_use(civ, players, data)]
     if not cand:
-        return None                         # the game then falls back to other pick rules (not implemented)
+        return None
     civs = sorted(set(pv[i][0] for i in cand))          # std::sort(std::less<std::string>) + unique
     civ = civs[rng.get(len(civs), "Choose random civilization")]
     combo = [i for i in cand if pv[i][0] == civ]        # candidate order = LEADER_VALUES order
     return pv[combo[rng.get(len(combo), "Choose random civilization/leader combo")]]
+
+
+def pick_distinct_leader(pv, players, data, rng):
+    """Random leader when every civilization is in use: a civilization may repeat, a leader may not."""
+    names = sorted({l for civ, l in pv if not _leader_in_use(l, players, data)})
+    if not names:
+        return None
+    l = names[rng.get(len(names), "Choose random leader")]
+    combo = [e for e in pv if e[1] == l]                # all possible values of that leader, not only the free ones
+    return combo[rng.get(len(combo), "Choose random civilization/leader combo")]
+
+
+def pick_leader(pv, removed, players, data, rng):
+    """Leader of one random slot. removed: names of LEADER_POOL_1 / 2 when the slot uses a pool, else None.
+    Pool slot: the possible values without them; when nobody is left (with
+    NO_DUPLICATE_LEADERS on, the default) or the pool was never edited, the slot is an ordinary random one."""
+    if removed:
+        out = set(removed)
+        pool = [e for e in pv if e[1] not in out]
+        pick = pick_distinct_civ(pool, players, data, rng) or pick_distinct_leader(pool, players, data, rng)
+        if pick:
+            return pick
+    pick = pick_distinct_civ(pv, players, data, rng) or pick_distinct_leader(pv, players, data, rng)
+    if pick is None and pv:                             # last resort: any of them
+        pick = pv[rng.get(len(pv), "Choose random civilization/leader combo")]
+    return pick
 
 
 def shuffled_city_states(data, used_civs, excluded, rng):
@@ -158,7 +185,8 @@ def shuffled_city_states(data, used_civs, excluded, rng):
 def resolve(game_seed, majors, city_state_count, data, leader_values, excluded=(), no_barbarians=False,
             free_cities=True):
     """majors: list of dicts {"leader": "LEADER_X" | None (= RANDOM), "civ": optional, "human": bool,
-    "leader_values": optional per-player list}; player IDs are 0..len(majors)-1 in this order.
+    "leader_values": optional per-player list, "pool_excluded": leaders taken out of the leader pool of a random slot
+    (absent = no pool)}; player IDs are 0..len(majors)-1 in this order.
     Returns the resolved setup + RNG trace."""
     rng = SyncRandom(game_seed)
     players = []
@@ -166,16 +194,15 @@ def resolve(game_seed, majors, city_state_count, data, leader_values, excluded=(
         leader = m.get("leader")
         civ = m.get("civ") or (data.civs_of_leader.get(leader, [None])[0] if leader else None)
         players.append({"id": pid, "leader": leader, "civ": civ, "human": bool(m.get("human")),
-                        "random": leader is None, "lv": m.get("leader_values")})
+                        "random": leader is None, "lv": m.get("leader_values"), "pool": m.get("pool_excluded")})
     notes = []
     for p in players:                                   # ResolveRandomLeaders: ascending participating IDs
         if not p["random"]:
             continue                                    # "Player already has a leader selected, skipping!"
         pv = possible_values(p["lv"] if p["lv"] is not None else leader_values, data)
-        pick = pick_distinct_civ(pv, players, data, rng)
+        pick = pick_leader(pv, p["pool"], players, data, rng)
         if pick is None:
-            raise NotImplementedError("no unused civilization left: the game then falls back to a "
-                                      "distinct-leader pick (not implemented)")
+            raise ValueError("no leader available")
         p["civ"], p["leader"] = pick
     # RandomCityStates: shuffle is always computed; with no pre-made random city-state slots nothing is assigned
     shuffled_city_states(data, set(), excluded, rng)
@@ -342,7 +369,8 @@ def main():
     ap.add_argument("--city-states", type=int, default=None,
                     help="CITY_STATE_COUNT (default: MapSizes.DefaultCityStates of the configuration DB)")
     ap.add_argument("--human", default=None, help="human leader (slot 0); omit or RANDOM for random")
-    ap.add_argument("--fixed", action="append", default=[], help="ID=LEADER_X: a non-random AI slot")
+    ap.add_argument("--fixed", action="append", default=[], help="ID=LEADER_X: a non-random AI slot (RANDOM_POOL1 / 2: that leader pool)")
+    ap.add_argument("--leader-pools", default="", help="leaders taken out of leader pools 1 and 2: A,B|C")
     ap.add_argument("--exclude-city-states", default="", help="comma list (Advanced Setup city-state picker)")
     ap.add_argument("--no-barbarians", action="store_true")
     ap.add_argument("--db", default=None, help="gameplay DB of the same mod set (default: env.py: the live cache)")
@@ -383,12 +411,12 @@ def main():
     dmaj, dcs = _map_defaults(a.size, a.config_db or default_config_db())
     n = a.majors or dmaj
     cs = dcs if a.city_states is None else a.city_states
-    majors = [{"leader": None} for _ in range(n)]
     human = a.human if a.human and a.human != "RANDOM" else None
-    majors[0] = {"leader": human, "human": True}
+    ai = [""] * (n - 1)
     for f in a.fixed:
         i, l = f.split("=", 1)
-        majors[int(i)] = {"leader": l}
+        ai[int(i) - 1] = l
+    majors = playersetup.majors(human, ai, n, playersetup.clean_pools(a.leader_pools, human, ai))
     excl = [x for x in a.exclude_city_states.split(",") if x]
     res = resolve(a.game_seed, majors, cs, data, lv, excluded=excl, no_barbarians=a.no_barbarians)
     res["inputs"] = {"game_seed": a.game_seed & MASK, "map_seed": None if a.map_seed is None else a.map_seed & MASK,

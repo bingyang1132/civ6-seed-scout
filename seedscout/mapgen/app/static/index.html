@@ -84,6 +84,10 @@
       <details id="ai-box" class="optsbox"><summary><b>其他文明的领袖</b> <span id="ai-sum" class="muted"></span></summary>
         <p class="muted">点一个位置选领袖。你是 1 号位，其他文明按游戏设置页从上到下是 2 号位、3 号位……开局时在游戏里把同样的领袖放在同样的位置，否则种子对不上。</p>
         <div id="ai-slots" class="chips"></div><button id="ai-clear" type="button">全部改回随机</button></details>
+      <details id="pool-box" class="optsbox"><summary><b>随机领袖池</b> <span id="pool-sum" class="muted"></span></summary>
+        <p class="muted">和游戏里的领袖池 1、领袖池 2 一样，勾选的领袖在池里。领袖选“领袖池 1”或“领袖池 2”的位置，只从对应的池里随机。开局时在游戏里勾选同样的领袖，否则种子对不上。</p>
+        <input id="pool-q" placeholder="中文、拼音或英文" title="搜索领袖或文明" autocomplete="off">
+        <div id="pool-1"></div><div id="pool-2"></div></details>
       <div id="players-msg"></div>
     </div>
     <div class="card">
@@ -153,12 +157,12 @@
 <section id="tab-fav" class="tab">
   <h2>收藏</h2>
   <p class="muted">在“运行与结果”的结果行或地图详情里点 ☆ 收藏。收藏单独保存在 <code id="fav-path"></code>，删除刷图批次不会丢失；
-    原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、排除的城邦、种子、模组适配）重新生成同一张图。</p>
+    原地图文件不在时，“打开报告”会按保存的设置（脚本、尺寸、文明数、城邦数、领袖、领袖池、排除的城邦、种子、模组适配）重新生成同一张图。</p>
   <div class="card sharebox">
     <h3>分享码</h3>
-    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入；带游戏模式的原版图是 <code>SS3:</code>，0.4.3 及更早的版本不能导入；排除了城邦或指定了其他文明领袖的图是 <code>SS4:</code>，0.5.0 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
+    <p class="muted">每条收藏都有一行分享码（<code>SS1:</code> 开头；用了非默认高级设置的图是 <code>SS2:</code>，0.3.0 及更早的版本不能导入；带游戏模式的原版图是 <code>SS3:</code>，0.4.3 及更早的版本不能导入；排除了城邦或指定了其他文明领袖的图是 <code>SS4:</code>，0.5.0 及更早的版本不能导入；用了随机领袖池的图是 <code>SS5:</code>，0.5.1 及更早的版本不能导入），发给别人，对方粘贴到这里就能导入并重新生成同一张图。
       <b>前提：对方的模组组合（和而不同版本、其他模组）和游戏版本要和你相同</b>，否则地图会不一样；分享码里带有地图指纹，和你的不同时，导入会提醒是地图脚本不同还是游戏数据不同。</p>
-    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… / SS2:… / SS3:… / SS4:…），可以一行一个"></textarea><br>
+    <textarea id="fav-code" rows="3" placeholder="粘贴分享码（SS1:… / SS2:… / SS3:… / SS4:… / SS5:…），可以一行一个"></textarea><br>
     <button id="fav-code-import" class="primary">导入分享码</button>
   </div>
   <p>搜索：<input id="fav-q" placeholder="备注、标签、领袖、种子…" autocomplete="off">

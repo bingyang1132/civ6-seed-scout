@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import zlib
 
 APP = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "seedscout", "mapgen", "app")
 sys.path.insert(0, APP)
@@ -25,7 +26,7 @@ import keycs  # noqa: E402
 import resolve_players as RP  # noqa: E402
 
 CS = ["CIVILIZATION_CS_%02d" % i for i in range(20)]
-NEW = ("exclude_city_states", "ai_leaders")
+NEW = ("exclude_city_states", "ai_leaders", "leader_pools")
 
 
 class FakeData:
@@ -113,6 +114,20 @@ class RollTest(unittest.TestCase):
             have = {x["civ"] for x in k["players"]["minors"]}
             self.assertEqual(j.get("missing_key_city_states") or [], [c for c in CS[6:8] if c not in have])
 
+    def test_pools(self):
+        """Pool slots draw only leaders left in their pool; the fast city-state check still agrees."""
+        out = [LV[3:], LV[:9]]            # taken out: pool 1 = the first 3 leaders, pool 2 = the last 6
+        ai = ["RANDOM_POOL1", "RANDOM_POOL2", "", "RANDOM_POOL2"]
+        kw = dict(ai_leaders=ai, human="RANDOM_POOL1", leader_pools=out)
+        for j in self.jobs(**kw):
+            m = [x["leader"] for x in j["players"]["majors"]]
+            self.assertTrue({m[0], m[1]} <= set(LV[:3]) and {m[2], m[4]} <= set(LV[9:]), m)
+            self.assertEqual(len(set(m)), 6)
+            self.assertEqual(j["leader_pools"], out)
+            self.assertIn("|pools=" + ",".join(out[0]), j["key"])
+        gate = keycs.KeyFilter(CS[6:8], CS, 6, PS.n_fixed("RANDOM_POOL1", ai), 9)
+        self.assertEqual({j.get("status") for j in self.jobs(gate, **kw)}, {None, "skipped"})
+
     def test_few_left(self):
         for left in (3, 0):
             for j in self.jobs(excl=CS[left:]):
@@ -125,7 +140,11 @@ class EngineTest(unittest.TestCase):
         sp = {"exclude_city_states": CS[:2], "ai_leaders": ["", "LEADER_A"]}
         self.assertEqual(engine.player_args(sp), ["--exclude-city-states", ",".join(CS[:2]), "--ai-leaders=,LEADER_A"])
         self.assertEqual(engine.player_args(sp, True), ["--exclude-city-states", ",".join(CS[:2]), "--fixed", "2=LEADER_A"])
-        for bad in ({"ai_leaders": ["LEADER_A&calc"]}, {"exclude_city_states": ["--x"]}):
+        sp = {"human": "RANDOM_POOL2", "ai_leaders": ["RANDOM_POOL1"], "leader_pools": [["LEADER_B", "LEADER_A"], []]}
+        self.assertEqual(engine.player_args(sp), ["--leader-pools=LEADER_A,LEADER_B|", "--ai-leaders=RANDOM_POOL1"])
+        self.assertEqual(engine.player_args(sp, True), ["--leader-pools=LEADER_A,LEADER_B|", "--fixed", "1=RANDOM_POOL1"])
+        self.assertEqual(engine.player_args({"leader_pools": [["LEADER_A"], []]}), [])
+        for bad in ({"human": "RANDOM_POOL1", "leader_pools": [["LEADER_A|x"], []]}, {"ai_leaders": ["LEADER_A&calc"]}, {"exclude_city_states": ["--x"]}):
             self.assertRaises(engine.EngineError, engine.player_args, bad)
 
 
@@ -155,6 +174,23 @@ class ServerTest(unittest.TestCase):
         with self.assertRaises(ValueError) as e:
             s.check_excluded_keys(CS[:2], [CS[1]])
         self.assertIn("城1既是关键城邦又被排除", str(e.exception))
+
+    def test_leader_pools(self):
+        s = self.Stub()
+        self.assertEqual(s.player_setup({"human": "RANDOM_POOL1", "ai_leaders": ["RANDOM_POOL1", "LEADER_KUPE"]}, 6)[1],
+                         ["RANDOM_POOL1", "LEADER_KUPE"])
+        rome = ["LEADER_KUPE"]                              # taken out: two leaders of Rome stay
+        self.assertEqual(s.few_leaders("RANDOM_POOL1", ["RANDOM_POOL1"], [rome, []]), [])
+        self.assertIn("只有 2 位，不够 3 个位置", s.few_leaders("RANDOM_POOL1", ["RANDOM_POOL1"] * 2, [rome, []])[0])
+        self.assertIn("只有 1 位", s.few_leaders("LEADER_TRAJAN", ["RANDOM_POOL2"] * 2, [[], rome])[0])
+        self.assertIn("没有可用的领袖", s.few_leaders("LEADER_KUPE", ["RANDOM_POOL2"], [[], ["LEADER_TRAJAN", "LEADER_CAESAR"]])[0])
+        self.assertEqual(s.few_leaders("LEADER_KUPE", ["RANDOM_POOL2"] * 5, [[], []]), [])
+        t = s.players_text({"human": "RANDOM_POOL1", "leader_pools": [["LEADER_TRAJAN", "LEADER_CAESAR", "LEADER_GONE"], []]})
+        self.assertIn("你的领袖：从“领袖池 1”里随机；领袖池 1：只有这 1 位：库佩（毛利）", t)
+        c = s.check_rules({"size": "MAPSIZE_HUGE", "majors": 6, "city_states": 9, "filter": {"version": 2, "rules": [], "key_city_states": []},
+                           "human": "RANDOM_POOL1", "ai_leaders": ["RANDOM_POOL1"] * 2, "leader_pools": [rome, []]})
+        self.assertEqual((c["ok"], c["setup"]["problem"]), (True, ""))
+        self.assertIn("不够 3 个位置", c["setup"]["note"])
 
     def test_notes(self):
         s = self.Stub()
@@ -195,7 +231,8 @@ class FavouriteTest(unittest.TestCase):
 
     @staticmethod
     def enc(prefix, d):
-        return prefix + base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+        raw = json.dumps(d).encode()
+        return prefix + base64.urlsafe_b64encode(zlib.compress(raw) if prefix == "SS5:" else raw).decode().rstrip("=")
 
     def test_unused_unchanged(self):
         d = {"s": "XP2:Continents.lua", "z": "MAPSIZE_SMALL", "M": 6, "C": 9, "h": "", "m": 777, "g": 12345, "p": "none"}
@@ -222,9 +259,32 @@ class FavouriteTest(unittest.TestCase):
         for prefix, extra in (("SS1:", {"x": CS[:1]}), ("SS3:", {"e": ["apocalypse"], "l": ["LEADER_A"]}), ("SS4:", {}),
                               ("SS4:", {"x": [], "l": []}), ("SS4:", {"x": CS[0]}), ("SS4:", {"x": ["LEADER_A"]}),
                               ("SS4:", {"l": ["LEADER_A x"]}), ("SS4:", {"l": [""] * 6 + ["LEADER_A"]}), ("SS4:", {"x": CS[:1], "o": [1]}),
-                              ("SS4:", {"x": CS[:1], "e": "apocalypse"}), ("SS5:", {"x": CS[:1]})):
+                              ("SS4:", {"x": CS[:1], "e": "apocalypse"}), ("SS5:", {"x": CS[:1]}), ("SS5:", {"x": CS[:1], "r": [[], []]}), ("SS5:", {"h": "RANDOM_POOL1"}),
+                              ("SS4:", {"l": ["RANDOM_POOL1"]}), ("SS1:", {"h": "RANDOM_POOL1"}), ("SS5:", {"h": "RANDOM_POOL1", "r": [["x"], []]}),
+                              ("SS4:", {"l": ["LEADER_A"], "r": [[], []]}), ("SS6:", {})):
             with self.assertRaises(fav.FavError, msg=(prefix, extra)):
                 fav.parse_code(self.enc(prefix, dict(base, **extra)))
+
+    def test_pool_code(self):
+        good = {"s": "XP2:Continents.lua", "z": "MAPSIZE_SMALL", "M": 6, "C": 9, "h": "RANDOM_POOL1", "m": 1, "g": 2, "p": "none", "r": [[], []]}
+        self.assertEqual(fav.parse_code(self.enc("SS5:", good))["setup"]["human"], "RANDOM_POOL1")
+        self.assertRaises(fav.FavError, fav.parse_code, self.enc("SS5:", dict(good, n="x" * 200000)))     # unpacks too large
+        for kw in ({"human": "RANDOM_POOL2", "leader_pools": [["LEADER_A"], ["LEADER_B"]]}, {"ai_leaders": ["RANDOM_POOL1"]},
+                   {"human": "LEADER_KUPE", "ai_leaders": ["", "RANDOM_POOL1"], "leader_pools": [["LEADER_%02d" % i for i in range(120)], []],
+                    "exclude_city_states": CS[:2], "map_options": {"start": 1}}):
+            it = self.item(**kw)
+            code = fav.share_code(it)
+            self.assertTrue(code.startswith("SS5:"))
+            self.assertRaises(fav.FavError, fav.parse_code, code[:-8])
+            back = fav.parse_code(code)["setup"]
+            self.assertEqual({k: back.get(k) for k in NEW + ("human",)}, {k: it["setup"].get(k) for k in NEW + ("human",)})
+            self.assertEqual(fav.dedupe_key(back), fav.dedupe_key(it["setup"]))
+            doc = json.loads(json.dumps(fav.export_doc([it], None)))
+            self.assertEqual((doc["version"], fav.parse_export(doc)[0]["setup"]), (5, it["setup"]))
+        self.assertEqual(self.item(human="RANDOM_POOL2", leader_pools=[["LEADER_A"], ["LEADER_B"]])["setup"]["leader_pools"], [[], ["LEADER_B"]])
+        sp = dict(self.SETUP, filter={}, human="RANDOM_POOL1", leader_pools=[["LEADER_A"], []])
+        it = fav.item_from_run({"id": "x", "spec": sp}, {"tag": "m5_g6", "map_seed": 5, "game_seed": 6}, None)
+        self.assertEqual(it["setup"]["leader_pools"], [["LEADER_A"], []])
 
     def test_export_and_run(self):
         a, b = self.item(), self.item(ai_leaders=["LEADER_KUPE"])

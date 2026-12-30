@@ -9,7 +9,7 @@
 - 把分享码粘贴到收藏页即可导入；“打开报告”会在你的电脑上用同样的设置重新生成这张图。
 - **同样的结果需要同样的模组组合和游戏版本**。指纹 = 玩法数据库里地貌、资源、文明、领袖类型列表的哈希；
   与你当前的数据库不同时，导入会提醒。
-- 带非默认高级设置的图，分享码以 `SS2:` 开头；带游戏模式（原版）的以 `SS3:` 开头；排除了城邦或指定了其他文明领袖的以 `SS4:` 开头（多出的键 `x` = 排除的城邦，`l` = 从 2 号位起各位置的领袖，空 = 随机）。旧版刷图器不认识这几种，会提示升级，不会按默认设置生成一张不一样的图。
+- 带非默认高级设置的图，分享码以 `SS2:` 开头；带游戏模式（原版）的以 `SS3:` 开头；排除了城邦或指定了其他文明领袖的以 `SS4:` 开头（多出的键 `x` = 排除的城邦，`l` = 从 2 号位起各位置的领袖，空 = 随机）；用了随机领袖池的以 `SS5:` 开头（多出的键 `r` = 从领袖池 1、2 里去掉的领袖，内容先用 zlib 压缩再编码；0.5.2 起支持）。旧版刷图器不认识这几种，会提示升级，不会按默认设置生成一张不一样的图。
 - 分享码里没有个人信息、文件路径或游戏数据。
 
 ## 导出 / 导入文件
@@ -23,5 +23,5 @@
 counts, leader, both seeds, post-mapgen mod settings, a fingerprint of the gameplay database, key city-states and
 the first 200 characters of the note. Pasting it on the favorites page imports it; the map is regenerated
 locally. Identical results need the same mod set and game version (a fingerprint mismatch is reported).
-Codes start with `SS2:` for non-default map options, `SS3:` for game modes and `SS4:` for excluded city-states (`x`) or
+Codes start with `SS2:` for non-default map options, `SS3:` for game modes, `SS5:` for random leader pools (`r` = leaders taken out of pools 1 and 2; zlib-compressed JSON; 0.5.2 and later) and `SS4:` for excluded city-states (`x`) or
 leaders chosen for the other civilizations (`l`, by slot); older versions refuse them. Favorites can also be exported / imported as a small JSON file (merged, de-duplicated, strictly validated).

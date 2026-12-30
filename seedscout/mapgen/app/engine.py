@@ -132,14 +132,17 @@ def game_modes_arg(modes):
 
 
 def player_args(spec, resolver=False):
-    """Command-line arguments of the excluded city states and the fixed leaders of the other civilizations ([] = none)
-    for roll.py, or for setup/resolve_players.py (resolver)."""
+    """Command-line arguments of the excluded city states, the fixed leaders of the other civilizations and the leader pools
+    ([] = none) for roll.py, or for setup/resolve_players.py (resolver)."""
     try:
         ex = playersetup.clean_excluded(spec.get("exclude_city_states"))
         ai = playersetup.clean_ai_leaders(spec.get("ai_leaders"))
+        pools = playersetup.clean_pools(spec.get("leader_pools"), spec.get("human"), ai)
     except playersetup.SetupError as e:
         raise EngineError(str(e))
     out = ["--exclude-city-states", ",".join(ex)] if ex else []
+    if any(pools):
+        out.append("--leader-pools=" + "|".join(",".join(t) for t in pools))
     if resolver:
         return out + [x for k, l in enumerate(ai, 1) if l for x in ("--fixed", "%d=%s" % (k, l))]
     return out + (["--ai-leaders=" + ",".join(ai)] if ai else [])
@@ -957,7 +960,7 @@ def roll_available(engine_dir):
     need = ["--out", "--filter", "--workers", "--keep-all", "--rng-seed", "--map-seeds", "--game-seeds", "--count",
             "--majors", "--city-states", "--human", "--key", "--post-mods", "results.jsonl", "--pairs", "--mod-list",
             "--no-snapshot", "--leader-values", "env.add_cli_args", "--require-keys",
-            "--ai-leaders"]
+            "--ai-leaders", "--leader-pools"]
     miss = [n for n in need if n not in src]
     if miss:
         return False, "roll.py 缺少接口：" + ", ".join(miss)
