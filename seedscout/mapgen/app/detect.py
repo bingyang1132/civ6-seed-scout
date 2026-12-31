@@ -368,10 +368,9 @@ def saved_dbs(home, kind):
                 j = json.load(f)
         except (OSError, ValueError):
             continue
-        created = str(j.get("created") or "")
-        if (best is None or created > best["created"]) and classify_db(g) == kind:
-            best = {"gameplay_db": g, "config_db": c, "created": created, "kind": kind,
-                    "source_mtime": ((j.get("sources") or {}).get("gameplay_db") or {}).get("mtime")}
+        created, played = str(j.get("created") or ""), ((j.get("sources") or {}).get("gameplay_db") or {}).get("mtime")
+        if (best is None or (created, played or "") > (best["created"], best["source_mtime"] or "")) and classify_db(g) == kind:
+            best = {"gameplay_db": g, "config_db": c, "created": created, "kind": kind, "source_mtime": played}
     return best
 
 
@@ -385,29 +384,70 @@ def saved_vanilla_dbs(home):
     return saved_dbs(home, "vanilla")
 
 
-_REMEMBERED = {}
+_REMEMBERED = {}        # (path, mtime, size) of a live gameplay DB -> folder of its copy
+_SETTLED = set()        # the same keys: unchanged for some seconds, as datawatch.py saw it
+
+
+def db_key(p):
+    st = os.stat(p)
+    return (p, st.st_mtime, st.st_size)
+
+
+def whole_db(p):
+    """False for an SQLite file that is still being written: a journal beside it, or not the size its header says."""
+    try:
+        if any(os.path.exists(p + x) and os.path.getsize(p + x) for x in ("-journal", "-wal")):
+            return False
+        with open(p, "rb") as f:
+            h = f.read(100)
+        page = int.from_bytes(h[16:18], "big")
+        size = (65536 if page == 1 else page) * int.from_bytes(h[28:32], "big")
+        return h[:16] == b"SQLite format 3\0" and 0 < size == os.path.getsize(p)
+    except OSError:
+        return False
 
 
 def remember_dbs(gameplay_db, config_db, home, game=None):
     """Keep a copy of the live cache DBs while they hold a usable game (HID or vanilla Gathering Storm, the caller
     checks): the game overwrites them with base-game data as soon as it is started again (main menu), and the
     roller then falls back to this copy (saved_dbs). Once per (file, mtime); files younger than 20 s are left for
-    the next call (the game may still be writing). game: the game that wrote the DBs (lastgame.game_of_db), kept
+    the next call (the game may still be writing), unless datawatch.py saw them unchanged for some seconds. game: the game that wrote the DBs (lastgame.game_of_db), kept
     next to the copy so the copy's mod set can still be checked later."""
     return remember_hid_dbs(gameplay_db, config_db, home, game)
+
+
+def _played_again(d, mtime, game):
+    """A game with exactly the data of an older kept copy (snapshot_dbs then returns that copy): give it the time of the
+    new game, else it would not be the newest copy and would count as older than an update made in between."""
+    side, now = os.path.join(d, "snapshot.json"), time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime))
+    with open(side, encoding="utf-8") as f:
+        j = json.load(f)
+    src = (j.get("sources") or {}).get("gameplay_db") or {}
+    if now <= str(src.get("mtime") or ""):
+        return
+    j["sources"] = dict(j.get("sources") or {}, gameplay_db=dict(src, mtime=now))
+    j["created"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(side + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(j, f, indent=1)
+    if game and os.path.isfile(os.path.join(d, lastgame.SNAPSHOT_RECORD)):
+        os.remove(os.path.join(d, lastgame.SNAPSHOT_RECORD))        # written again for the new game by the caller
+    os.replace(side + ".tmp", side)
 
 
 def remember_hid_dbs(gameplay_db, config_db, home, game=None):
     """Keep a copy of the live cache DBs (old name of remember_dbs; the copy is the same for both profiles).
     Once per (file, mtime); files younger than 20 s are left for the next call (the game may still be writing)."""
     try:
-        st = os.stat(gameplay_db)
-        key = (gameplay_db, st.st_mtime, st.st_size)
-        if key in _REMEMBERED or time.time() - st.st_mtime < 20 or not os.path.isfile(config_db or ""):
+        key = db_key(gameplay_db)
+        if key in _REMEMBERED:                  # the game's log may have been written out only after the copy
+            lastgame.write_record(_REMEMBERED[key], game)
+            return
+        if (key not in _SETTLED and time.time() - key[1] < 20) or not whole_db(gameplay_db) or not whole_db(config_db or ""):
             return
         snap = engine_env.snapshot_dbs(engine_env.Env(explicit={"gameplay_db": gameplay_db, "config_db": config_db}),
                                        root=os.path.join(home, "db_snapshots"))
-        _REMEMBERED[key] = True
+        _played_again(snap["dir"], key[1], game)
+        _REMEMBERED[key] = snap["dir"]
         lastgame.write_record(snap.get("dir"), game)
     except Exception:  # noqa: BLE001  (best effort: a failed copy only means no fallback later)
         pass
@@ -702,8 +742,9 @@ def detect_all(cfg_paths, engine_dir_default, home, **auto_kw):
         dbs[k] = {"path": eff[k][0], "mtime": _fmt(t), "age_hours": round((time.time() - t) / 3600, 1) if t else None}
         if t and t_mods and t < t_mods - 60 and eff[k][1] != "saved":
             stale.add(k)
-            warnings.append("%s（%s）早于 Mods.sqlite（%s）：上次开局之后改过模组设置，数据库可能不是当前模组组合。"
-                            "请进游戏开一局（到第一回合即可）再回来刷新。" % (FIELD_LABELS[k], _fmt(t), _fmt(t_mods)))
+            warnings.append("%s（%s）早于 Mods.sqlite（%s）：上次开局之后改过模组设置，数据库可能不是当前模组组合。%s"
+                            "请进游戏开一局（到第一回合即可）再回来刷新。" % (FIELD_LABELS[k], _fmt(t), _fmt(t_mods),
+                                                           mapfp.WHY if k == "gameplay_db" else ""))
     info["databases"] = dbs
     # mod set of the game behind the effective gameplay DB vs the selected mod group (a loaded save brings its own)
     src = eff["gameplay_db"][1]
@@ -778,7 +819,7 @@ def map_fingerprint(eff, info, profile, reg, saved):
         t = None
         if src == "saved" and saved:
             try:
-                t = time.mktime(time.strptime(saved["source_mtime"], "%Y-%m-%d %H:%M:%S"))
+                t = time.mktime(time.strptime(saved["source_mtime"] or saved["created"], "%Y-%m-%d %H:%M:%S"))
             except (TypeError, ValueError):
                 t = None
         elif src != "manual" and g:

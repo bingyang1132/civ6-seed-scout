@@ -229,7 +229,7 @@ $("#engine-save").addEventListener("click", async () => {
   try { await api("/api/config/engine", {engine: $("#engine-sel").value}); await loadEnv(); setMsg($("#engine-msg"), "已保存", true); }
   catch (e) { setMsg($("#engine-msg"), e.message, false); }
 });
-$("#env-refresh").addEventListener("click", async () => { await loadEnv(true); await reloadMeta(); setMsg($("#env-msg"), "已重新检测", true); });
+$("#env-refresh").addEventListener("click", async () => { await loadEnv(true); await reloadMeta(); setMsg($("#env-msg"), "已重新检测", true); acKick(); });
 
 // ------------------------------------------------------------------ mods
 function renderMods(j) {
@@ -937,10 +937,117 @@ $("#cfg-file").addEventListener("change", () => {
 });
 $("#run-start").addEventListener("click", async () => {
   const b = $("#run-start"); b.disabled = true;
-  try { const j = await api("/api/runs", {request: readRequest()}); setMsg($("#run-msg"), "已开始：" + j.id, true); CUR = j.id; showTab("runs"); }
+  try {
+    const request = readRequest();
+    let j = await api("/api/runs", {request});
+    if (j.confirm) {        // map files newer than the last game: nothing was started yet
+      if (!await askStale(j.confirm)) { $("#run-msg").textContent = "没有开始"; return; }
+      j = await api("/api/runs", {request, confirmed: true});
+    }
+    setMsg($("#run-msg"), "已开始：" + j.id, true); CUR = j.id; showTab("runs"); acLater();
+  }
   catch (e) { setMsg($("#run-msg"), e.message, false); }
   finally { b.disabled = false; }
 });
+
+function askStale(c) {      // -> Promise: roll anyway? Escape and a click beside the box mean no
+  const d = $("#staledlg");
+  $("#stale-text").textContent = c.text; $("#stale-why").textContent = c.why; $("details", d).open = false;
+  d.classList.remove("hidden"); $("#stale-no").focus();
+  return new Promise(done => {
+    const end = v => { d.classList.add("hidden"); d.onclick = d.onkeydown = null; done(v); };
+    d.onclick = e => { if (e.target === d || e.target.id === "stale-no") end(false); else if (e.target.id === "stale-yes") end(true); };
+    d.onkeydown = e => {
+      if (e.key === "Escape") end(false);
+      if (e.key === "Tab") {        // stays inside the box
+        const l = [$("summary", d), $("#stale-no"), $("#stale-yes")], i = l.indexOf(document.activeElement);
+        e.preventDefault(); l[(i + (e.shiftKey ? 2 : 1)) % 3].focus();
+      }
+    };
+  });
+}
+
+// ------------------------------------------------------------------ 自动抽检 (autocheck.py)
+let AC = null, ACT = null, ACSEEN = 0, ACOPEN = false;
+function acSet(j) {
+  AC = j; $("#ac-on").checked = j.enabled; renderAc();
+  clearTimeout(ACT); if (j.busy) ACT = setTimeout(acPoll, 2000);
+}
+async function acPoll() { try { acSet(await api("/api/autocheck")); } catch (e) { /* server gone: shown in the header */ } }
+function acLater() { clearTimeout(ACT); ACT = setTimeout(acPoll, 1000); }       // a batch was started: the server looks by itself
+async function acKick(force) { ACSEEN = Date.now(); try { acSet(await api("/api/autocheck", {force: !!force})); } catch (e) { /* as above */ } }
+const acUnit = x => x.key === "start" ? "个" : "格";
+const acBad = s => (s.layers || []).filter(x => x.n);
+function acText(s) {
+  const g = s.game, one = g ? `${g.time} 的一局（${g.map}${g.size ? "，" + g.size : ""}）` : "", why = String(s.why || "");
+  if (s.state === "running") return `正在比对 ${one}，不影响刷图。`;
+  if (s.state === "match") return `一致。${one}和刷图器重新生成的图逐格相同。`;
+  if (s.state === "different") return `不一致。${one}：` + acBad(s).map(x => `${x.zh} ${x.n} ${acUnit(x)}`).concat(s.players ? [`领袖或城邦 ${s.players} 个`] : []).join("、") + "不同。";
+  if (s.stale) return why;
+  if (s.state === "incomparable") return `没有比对 ${one}。` + why.slice(0, why.indexOf("。") + 1);
+  if (s.state === "error") return `没有比对成。${one ? one + "：" : ""}${why}`;
+  if (s.state === "off") return "已关闭。在“刷图要求”页可以打开。";
+  return s.state === "never" ? why : s.busy ? "正在查看最近的存档。" : "";
+}
+function acBody(s) {
+  const out = [], p = t => out.push(`<p>${t}</p>`);
+  if (s.state === "incomparable" && !s.stale) p(esc(s.why));
+  if (s.causes) out.push("<b>可能的原因</b><ul>" + s.causes.map(c => `<li>${esc(c)}</li>`).join("") + "</ul>");
+  if (s.layers) out.push(`<table><tr><th>比对内容</th><th>结果（共 ${s.plots} 格）</th></tr>` + s.layers.map(x =>
+    `<tr><td>${esc(x.zh)}</td><td>${x.n ? `<span class="bad">${x.n} ${acUnit(x)}不同</span>` : "相同"}</td></tr>`).join("") +
+    (s.players == null ? "" : `<tr><td>领袖和城邦</td><td>${s.players ? `<span class="bad">${s.players} 个不同</span>` : "相同"}</td></tr>`) + "</table>");
+  if (s.huts_taken) p(`存档里少了 ${s.huts_taken} 个部落村庄，可能是手动存档之前单位已经走进去了，不算不同。`);
+  if (s.state === "match") p("这个结果只说明这一局是一致的。");
+  if (s.detail) out.push(`<pre class="out">${esc(s.detail)}</pre>`);
+  if (s.game) p(`<span class="muted">游戏种子 ${esc(s.game.game_seed)}，地图种子 ${esc(s.game.map_seed)}，存档 ${esc(s.game.file)}${s.checked ? "，比对时间 " + esc(s.checked) : ""}${s.seconds ? "，用时 " + esc(s.seconds) + " 秒" : ""}</span>`);
+  if (s.game && !s.busy) p('<button data-ac="again">重新比对</button> <button data-ac="copy">复制详情</button>');
+  return out.join("");
+}
+function renderAc() {
+  const text = AC ? acText(AC) : "", body = AC && text ? acBody(AC) : "";
+  $$(".acline").forEach(el => {
+    const show = text && !(AC.state === "off" && el.closest("#tab-req"));      // there the box itself says it
+    el.className = "acline " + (AC ? AC.state : "");
+    el.innerHTML = !show ? "" : `<div class="achead"${body ? ` role="button" tabindex="0" aria-expanded="${ACOPEN}"` : ""}><b>自动抽检</b>：${esc(text)}` +
+      (body ? `<span class="acmore">${ACOPEN ? "收起" : "详情"}</span>` : "") + `</div>` + (body && ACOPEN ? `<div class="acbody">${body}</div>` : "");
+  });
+}
+function acCopy() {
+  const s = AC, at = x => x.at && x.at.length ? "，例如 " + x.at.map(a => `(${a})`).join(" ") : "";
+  return copyText([`Civ6 Seed Scout v${ENV ? ENV.version : ""} 自动抽检`, acText(s), `游戏种子 ${s.game.game_seed}，地图种子 ${s.game.map_seed}，地图指纹 ${s.fp || "-"}`]
+    .concat((s.layers || []).map(x => `${x.zh}：${x.n ? x.n + ` ${acUnit(x)}不同` + at(x) : "相同"}`), s.players == null ? [] : [`领袖和城邦：${s.players ? s.players + " 个不同" : "相同"}`],
+      s.causes || [], s.state === "incomparable" ? [s.why] : [], s.detail ? [s.detail] : []).join("\n"), "已复制");
+}
+$$(".acline").forEach(el => {
+  const flip = e => { if (e.target.closest(".achead[role]")) { ACOPEN = !ACOPEN; renderAc(); const h = $(".achead", el); if (h) h.focus(); } };
+  el.addEventListener("click", e => {
+    const b = e.target.closest("[data-ac]");
+    if (b) return b.dataset.ac === "copy" ? acCopy() : acKick(true);
+    flip(e);
+  });
+  el.addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.closest(".achead[role]")) { e.preventDefault(); flip(e); } });
+});
+$("#ac-on").addEventListener("change", async e => {
+  try { acSet(await api("/api/config/autocheck", {on: e.target.checked})); } catch (x) { toast(x.message); }
+});
+// 自动同步 (datawatch.py): the server took over the data of a new game -> show it, without a click. Waits while the user
+// is typing or has unsaved settings on screen, since both pages are filled in again.
+let SYNCING = false;
+const acEditing = () => (document.hasFocus() && document.activeElement && document.activeElement.matches("input:not([type=checkbox]):not([type=radio]), textarea, select")) ||
+  !$("#picker").classList.contains("hidden") || !$("#tab-mods").classList.contains("hidden") || $$("#env-fields input").some(i => i.value !== i.defaultValue);
+setInterval(async () => {
+  if (SYNCING || !ENV) return;
+  SYNCING = true;
+  try {
+    const j = await api("/api/autocheck");
+    if (!AC || j.state !== AC.state || j.busy !== AC.busy || j.checked !== AC.checked) acSet(j);
+    if (j.stamp && j.stamp !== ENV.stamp && !acEditing()) { await loadEnv(); await reloadMeta(); acKick(); }
+  } catch (e) { /* server gone or data incomplete: next time */ }
+  finally { SYNCING = false; }
+}, 5000);
+// back from the game: there may be a new save
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - ACSEEN > 20000) acKick(); });
+window.addEventListener("focus", () => { if (Date.now() - ACSEEN > 20000) acKick(); });
 
 // ------------------------------------------------------------------ runs & results
 let CUR = null, ROWS = [], RUNINFO = null, POLL = null, SORT = {key: "score", asc: false}, RSTATS = null;
@@ -1401,4 +1508,5 @@ $("#val-collect").addEventListener("click", async () => { try { await api("/api/
   try { await loadFavs(); } catch (e) { /* shown on the favourites page */ }
   const t = (location.hash || "").slice(1);
   showTab(t || "req");
+  acKick();
 })();

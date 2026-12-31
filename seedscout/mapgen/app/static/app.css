@@ -162,6 +162,13 @@ table.rows .errlink { text-decoration: underline dotted; cursor: pointer; }
 .dlgbox { background: #fff; width: min(1000px, 94vw); max-height: 84vh; display: flex; flex-direction: column; border-radius: 6px; overflow: hidden; box-shadow: 0 4px 18px rgba(0,0,0,.3); }
 .dlgbox .ovbar button#errdlg-diag, .dlgbox .ovbar button#errdlg-close { margin-left: 0; }
 .dlgbox pre.out { margin: 0; max-height: none; flex: 1; overflow: auto; border: 0; }
+.dlgbox.ask { width: min(640px, 94vw); padding: 6px 22px 10px; overflow: auto; box-sizing: border-box; } .ask p { margin: 10px 0; } .ask summary { cursor: pointer; color: var(--info); } .askbtn button { margin-right: 8px; }
+/* 自动抽检: one line, details on click */
+.acrow { margin: 12px 0 4px; }
+.acline { margin: 6px 0; font-size: 15px; border-left: 4px solid #cbbf9f; background: #fffdf8; max-width: 1480px; } .acline:empty { display: none; }
+.acline.match { border-left-color: var(--ok); } .acline.different { border-left-color: var(--bad); background: #fdf0f0; } .acline.incomparable, .acline.error { border-left-color: #b60; }
+.acline .achead { padding: 5px 10px; } .acline .achead[role] { cursor: pointer; } .acline .achead:focus-visible { outline: 2px solid var(--info); } .acline .acmore { color: var(--info); margin-left: 6px; white-space: nowrap; }
+.acline .acbody { padding: 0 10px 8px; } .acbody table { margin: 4px 0; } .acbody ul { margin: 2px 0 6px; padding-left: 22px; } .acbody p { margin: 4px 0; overflow-wrap: anywhere; }
 .cfgbox { margin: 8px 0; font-size: 15px; } .cfgbox summary { cursor: pointer; }
 .cfgbox select { width: 100%; max-width: 760px; margin-top: 6px; } .cfgbox p { margin: 4px 0; }
 .cfgout { border-left: 4px solid #cbbf9f; background: #fffdf8; padding: 6px 10px; margin: 6px 0; } .cfgout ul { margin: 2px 0 6px; padding-left: 22px; }

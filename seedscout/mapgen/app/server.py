@@ -10,6 +10,7 @@ processes started are the fixed engine commands in engine.py / validate.py.
 import argparse
 import base64
 import binascii
+import hashlib
 import json
 import mimetypes
 import os
@@ -28,6 +29,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import autocheck  # noqa: E402
+import datawatch  # noqa: E402
 import config  # noqa: E402
 import detect  # noqa: E402
 import diag  # noqa: E402
@@ -45,7 +48,7 @@ import gamemodes  # noqa: E402  (mapgen/gamemodes.py)
 import playersetup  # noqa: E402  (mapgen/playersetup.py)
 import validate  # noqa: E402
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -120,6 +123,8 @@ class App:
         self.engine = None
         self.engine_key = None
         self.validator = validate.Validator(self.home)
+        self.autocheck = autocheck.AutoCheck(self)
+        self.datawatch = datawatch.DataWatch(self)      # started by main()
 
     # ------------------------------------------------------------ environment
     def env(self, refresh=False):
@@ -129,6 +134,16 @@ class App:
                 self._env = detect.detect_all(self.cfg["paths"], eng_default, self.home)
                 self._env_t = time.time()
             return self._env
+
+    def stamp(self):
+        """Changes when the data in use or its state did; the page then loads both again. Never runs a detection."""
+        e = self._env
+        if not e:
+            return ""
+        i, g = e["info"], e["fields"]["gameplay_db"]["value"]
+        fp, db = i.get("map_fp") or {}, (i.get("databases") or {}).get("gameplay_db") or {}
+        return hashlib.sha1(repr((g, db.get("mtime"), i.get("profile"), fp.get("state"), fp.get("id"),
+                                  (i.get("last_game") or {}).get("status"), len(e.get("warnings") or []))).encode()).hexdigest()[:12]
 
     def p(self, field):
         return self.env()["fields"][field]["value"]
@@ -624,19 +639,10 @@ class App:
             bad = self.key_filter(keys, majors, playersetup.n_fixed(human, ai_leaders), css, excluded).problems(list_names["city_states"].get)
             if bad:
                 raise ValueError("；".join(bad))
-        # mod adaptations
-        mm = self.cfg.get("mods") or {}
-        mods_info = env["info"].get("map_mods") or []
-        # the enabled-mod list goes with every mode: besides choosing the scripts in "auto" it tells postpass.py
+        # mod adaptations: the enabled-mod list goes with every mode: besides choosing the scripts in "auto" it tells postpass.py
         # whether HID's Maps/Utility files are in the VFS of the scripts it runs (not in the vanilla profile)
         mod_list = env["info"].get("enabled_mod_ids")
-        if mm.get("mode") == "off":
-            post = "none"
-        elif mm.get("mode") == "custom":
-            on = [m["key"] for m in mods_info if m["supported"] and mm.get("custom", {}).get(m["key"])]
-            post = ",".join(on) if on else "none"
-        else:
-            post = "auto"
+        post = self.post_mods_setting(env)
         prof = meta["profile"]
         sp = {"profile": prof, "experimental": prof == "vanilla",
               "script": script, "script_zh": scripts[script]["zh"], "size": size, "size_zh": sizes[size]["zh"],
@@ -672,6 +678,21 @@ class App:
             sp["players_text"] = self.players_text(sp)
         return sp
 
+
+    def post_mods_setting(self, env):
+        """设置 → 模组设置 as session.py's --post-mods."""
+        mm = self.cfg.get("mods") or {}
+        if mm.get("mode") == "custom":
+            on = [m["key"] for m in env["info"].get("map_mods") or [] if m["supported"] and mm.get("custom", {}).get(m["key"])]
+            return ",".join(on) if on else "none"
+        return "none" if mm.get("mode") == "off" else "auto"
+
+    def stale_confirm(self):
+        """What to ask before a batch when map files are newer than the last game (mapfp.stale_notice), else None."""
+        fp = self.env()["info"].get("map_fp") or {}
+        if fp.get("state") == "stale":          # a game may have been started within the last seconds: look again
+            fp = self.env(refresh=True)["info"].get("map_fp") or {}
+        return fp.get("confirm") if fp.get("state") == "stale" else None
 
     def saves_dir(self):
         return gamecfg.saves_dir(self.env()["fields"]["mods_dir"]["value"])
@@ -958,7 +979,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/env":
             e = A.env(refresh="refresh" in q)
             eng = A.get_engine()
-            return self._send(200, {"env": e, "mods": A.cfg["mods"], "workers": A.cfg["workers"],
+            return self._send(200, {"env": e, "stamp": A.stamp(), "mods": A.cfg["mods"], "workers": A.cfg["workers"],
                                     "config_path": paths.config_path(), "home": A.home,
                                     "engine": {"name": eng.name, "title": eng.title, "choice": A.cfg.get("engine") or "local",
                                                "roll_status": eng.roll_status, "roll_ok": eng.roll_ok},
@@ -992,6 +1013,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/favorites":
             return self._send(200, {"items": [A.fav_view(i) for i in A.fav_items()],
                                     "fingerprint": A.meta().get("fingerprint"), "path": fav.path(A.home)})
+        if u.path == "/api/autocheck":
+            return self._send(200, dict(A.autocheck.status(), stamp=A.stamp()))
         if u.path == "/api/gamecfg":
             return self._send(200, A.game_configs())
         if u.path == "/api/captures":
@@ -1035,6 +1058,17 @@ class Handler(BaseHTTPRequestHandler):
                 A.cfg["workers"] = n
                 config.save(A.cfg)
             return self._send(200, {"ok": True})
+        if u.path == "/api/config/autocheck":
+            if not isinstance(b.get("on"), bool):
+                raise ValueError("格式错误")
+            with A.lock:
+                A.cfg["auto_check"] = b["on"]
+                config.save(A.cfg)
+            A.autocheck.kick()
+            return self._send(200, A.autocheck.status())
+        if u.path == "/api/autocheck":
+            A.autocheck.kick(force=b.get("force") is True)
+            return self._send(200, A.autocheck.status())
         if u.path == "/api/presets":
             name = (b.get("name") or "").strip()
             if not name or len(name) > 60:
@@ -1053,10 +1087,14 @@ class Handler(BaseHTTPRequestHandler):
             req = b.get("request") or {}
             A.require_game_build()
             spec = A.build_run_spec(req)
+            ask = A.stale_confirm()
+            if ask and b.get("confirmed") is not True:      # {"confirm"} instead of {"id"}: nothing was started
+                return self._send(200, {"ok": False, "confirm": ask})
             with A.lock:
                 A.cfg[A.last_request_key()] = req
                 config.save(A.cfg)
             run_id = A.get_engine().start_run(spec)
+            A.autocheck.kick()
             return self._send(200, {"ok": True, "id": run_id})
         if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] in ("stop", "resume"):
             if parts[3] == "resume":
@@ -1229,6 +1267,7 @@ def main(argv=None):
     url = "http://127.0.0.1:%d/" % httpd.server_address[1]
     print("AutoCiv 刷图器已启动：%s （关闭此窗口即退出）" % url, flush=True)
     print("状态保存在：%s" % paths.config_path(), flush=True)
+    APP.datawatch.start()
     if a.open:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

@@ -8,6 +8,7 @@
   "workers": int                            parallel maps
   "last_request": {...}                     the request form as last submitted
   "presets": {name: request form}
+  "auto_check": bool                        自动抽检 (autocheck.py)
 }
 Writes are atomic (temp file + replace). Unknown keys are kept.
 Favourites live in their own file <HOME>/favorites.json (favorites.py), not here.
@@ -21,7 +22,8 @@ import paths
 from detect import CHECKS
 
 DEFAULTS = {"version": 1, "paths": {k: "" for k in CHECKS}, "mods": {"mode": "auto", "custom": {}}, "engine": "roll",
-            "workers": max(1, min(4, (os.cpu_count() or 2) - 1)), "last_request": None, "presets": {}}
+            "workers": max(1, min(4, (os.cpu_count() or 2) - 1)), "last_request": None, "presets": {},
+            "auto_check": True}
 _lock = threading.Lock()
 
 

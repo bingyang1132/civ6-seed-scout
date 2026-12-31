@@ -395,6 +395,31 @@ def newer_files(used, hid_dir, profile, db_time):
     return out
 
 
+# why a game has to be started after an update or another choice of mods (shown wherever that is asked for)
+WHY = "资源和出生点的规则要等游戏开局、把所有模组合在一起才会生成，刷图器只能读上一局留下的那份。"
+
+
+UNNAMED = "改地图的模组"
+
+
+def owners(files, used, hid_dir, registry):
+    """Name of the mod(s) the files of newer_files() belong to: 和而不同, or map mods of the registry."""
+    root = os.path.normcase(os.path.abspath(hid_dir)).rstrip("\\/") + os.sep if hid_dir else None
+    key, names = {p: k.split("/", 1)[0] for k, p in used.items()}, {e["key"]: e.get("name") or e["key"] for e in registry}
+    who = ["和而不同" if root and os.path.normcase(os.path.abspath(p)).startswith(root) else names.get(key.get(p), UNNAMED)
+           for p in files]
+    return "、".join(sorted(set(who), key=lambda n: (n != "和而不同", n)))
+
+
+def stale_notice(who):
+    """The stale case for the player: {"text": the reminder (also asked before a batch), "why": the reason, folded away}."""
+    hd = "和而不同" in who
+    how = "在和而不同规则下" if hd else "启用%s" % who if who != UNNAMED else ""
+    return {"text": "提醒：%s已更新。需要%s新开一局进到第一回合，刷图器会自动同步数据。此前刷图可能导致不一致" % (who, how),
+            "why": "地图脚本由刷图器直接读%s的文件，更新后马上就是新的。%s%s" % (
+                who, WHY, "例如和而不同改版后，荷兰从偏好海岸改成了偏好泛滥平原，用旧规则刷图，荷兰的出生点就不对。" if hd else "")}
+
+
 # ------------------------------------------------------------------------ HID gameplay scripts we do not know
 FLAGS = ("Suk_Kelp_Spawned", "Suk_Oceans_Resources_Spawned")     # properties that switch another map script off
 # events the game fires when a new game is loaded: their handlers count as run at the start
@@ -498,7 +523,8 @@ def unregistered(hid_dir, registry, enabled_ids=None):
 def check(profile, game_dir, hid_dir, mods_dir, workshop_dir, gameplay_db, registry, enabled_ids, db_time, kn=None):
     """-> {"profile", "maps", "post", "data", "auto": [entries that take part by default], "id", "state":
     "verified" | "unverified" | "stale" | "unknown", "verified": bool, "text": one line for the page,
-    "warnings": [reminders], "newer": [file names], "unregistered": [paths]}."""
+    "warnings": [reminders], "newer": [file names], "unregistered": [paths]}; stale: also "stale_who" (mod names) and
+    "confirm" (stale_notice(), asked before a batch)."""
     comp, used = local(profile, game_dir, hid_dir, mods_dir, workshop_dir, gameplay_db, registry)
     auto = [e["key"] for e in registry if e["key"] in comp["post"]
             and (enabled_ids is None or e.get("guid", "").lower() in enabled_ids)]
@@ -514,14 +540,14 @@ def check(profile, game_dir, hid_dir, mods_dir, workshop_dir, gameplay_db, regis
     if out["verified"] and profile != "hid":        # the vanilla mode as a whole is still called experimental
         out["text"] = "地图脚本和游戏自带的一样，没有改动"
     act = {k: p for k, p in used.items() if k.split("/", 1)[0] in ("maps", "game") or k.split("/", 1)[0] in auto}
-    out["newer"] = [os.path.basename(p) for p in newer_files(act, hid_dir, profile, db_time)]
-    if out["newer"]:
+    new = newer_files(act, hid_dir, profile, db_time)
+    out["newer"] = [os.path.basename(p) for p in new]
+    if new:
+        mod = owners(new, act, hid_dir, registry)
+        out["stale_who"], out["confirm"] = mod, stale_notice(mod)
         out["state"] = "stale"
         out["text"] = "文件比上次开局新：先进游戏开一局（到第一回合即可）再刷图"
-        out["warnings"].append(
-            "%s在上次开局之后更新过（地图相关的文件有 %d 个是新的），刷图器手里还是更新前的游戏数据，现在刷出的图会和游戏里不一样。"
-            "请先进游戏开一局（到第一回合即可），再回来点“重新检测”。" % ("和而不同或改地图的模组" if profile == "hid" else "改地图的模组",
-                                                    len(out["newer"])))
+        out["warnings"].append(out["confirm"]["text"])
     if profile == "hid":
         out["unregistered"] = unregistered(hid_dir, registry, enabled_ids)
         if out["unregistered"]:

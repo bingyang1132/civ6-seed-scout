@@ -24,6 +24,7 @@
   和而不同（Harmony in Diversity）的行业资源等，见 [docs/filters.md](docs/filters.md)。
 - 每张图的详细报告：出生点 9 环逐格（地形、地貌、河流、资源）、全部文明和城邦、全图缩略图。
 - 收藏与分享码：收藏的图可以导出或用一行 `SS1:…` 分享码发给别人，见 [docs/share-codes.md](docs/share-codes.md)。
+- 自动抽检：你开过的局，第 1 回合的存档里有整张地图。刷图器会重新生成这张图并逐格比对，默认打开，不需要装模组。
 - 一键验证：用 MapDump 采集模组记录真实开局，再离线重新生成并逐项对比，见 [docs/validation.md](docs/validation.md)。
 
 ### 系统要求
@@ -45,6 +46,8 @@
 3. 先看“设置 → 环境检测”页，再到“刷图要求”页开始。详细说明见 [docs/usage.md](docs/usage.md)。
 4. 关闭控制台窗口即退出（后台计算一起结束）。
 
+**和而不同更新后**：需要在和而不同规则下新开一局进到第一回合，刷图器会自动同步数据。此前刷图可能导致不一致。
+
 设置、结果和收藏保存在 `%APPDATA%\AutoCivRoller\`，程序文件夹不会被写入。
 
 ### 从源码运行（开发）
@@ -56,7 +59,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.5.2       # 打包 dist\Civ6SeedScout-0.5.2-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.5.3       # 打包 dist\Civ6SeedScout-0.5.3-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`
@@ -96,6 +99,8 @@ It contains no game files: at run time it reads the game, mods and cache databas
   ([docs/filters.md](docs/filters.md)).
 - Per-map report: 9 rings around the start plot tile by tile, all civilizations and city-states, map overview.
 - Favorites and share codes ([docs/share-codes.md](docs/share-codes.md)).
+- Automatic check (on by default): reads the turn-1 save of your latest game, generates the same map again and compares it
+  plot by plot. No mod needed. After a Harmony in Diversity update, start a new game first.
 - One-click validation against real games recorded with the MapDump capture mod
   ([docs/validation.md](docs/validation.md)).
 

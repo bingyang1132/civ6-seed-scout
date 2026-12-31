@@ -121,6 +121,9 @@
     <div id="rule-joint" class="muted"></div>
     <div id="trial-out"></div>
   </div>
+  <div class="acrow"><label title="你开过的局，第 1 回合的存档里有整张地图。刷图器在后台把这张图重新生成一遍，逐格比对。每局只比一次，不影响刷图。"><input type="checkbox" id="ac-on" checked> 自动抽检</label>
+    <span class="muted">拿你最近开的一局，核对刷图器生成的图和游戏里的是否一样</span></div>
+  <div class="acline"></div>
   <p><button id="run-start" class="primary big">开始刷图</button> <span id="run-msg"></span></p>
 </section>
 
@@ -142,6 +145,7 @@
 <!-- ======================================================= 运行与结果 -->
 <section id="tab-runs" class="tab">
   <h2>运行与结果</h2>
+  <div class="acline"></div>
   <div class="runbar">批次：<select id="run-sel"></select> <button id="run-stop">停止</button> <button id="run-resume">继续</button>
     <label><input type="checkbox" id="only-pass"> 只看通过的</label> <span id="run-engine" class="muted"></span></div>
   <div id="run-exp"></div>
@@ -206,6 +210,10 @@
     <pre id="errdlg-text" class="out"></pre>
   </div>
 </div>
+<!-- asked before a batch when map files are newer than the last game -->
+<div id="staledlg" class="dlg hidden"><div class="dlgbox ask" role="dialog" aria-modal="true" aria-labelledby="stale-text">
+  <p id="stale-text"></p><details><summary>为什么</summary><p id="stale-why"></p></details>
+  <p class="askbtn"><button id="stale-no" class="primary">先去开一局</button> <button id="stale-yes">仍然刷图</button></p></div></div>
 <div id="toast" class="toast hidden"></div>
 <div id="picker" class="picker hidden"><input id="picker-q" placeholder="搜索（中文、拼音或英文）" autocomplete="off"><div id="picker-list"></div></div>
 <script src="/static/pinyin.js"></script>
