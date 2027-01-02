@@ -17,11 +17,13 @@ UPDATE ... SET Text = replace(...) statements are ignored (they do not touch nam
     python mapgen\\scout\\l10n.py CIVILIZATION_AKKAD LEADER_MINOR_CIV_CSE_HAVANA
 """
 import glob
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -221,9 +223,36 @@ def _resolve(text, table, depth=0):
                   text)
 
 
-def build(db=None, out=CACHE, verbose=True, hid=True):
-    """hid=False: vanilla profile (see _source_files)."""
-    db = db or default_db()
+def read_types(db):
+    """[(type, table, LOC tag)] of every named type of a gameplay DB, read in one go."""
+    con = env.connect_ro(db)
+    out = []
+    try:
+        con.execute("BEGIN")
+        for tbl, (tc, nc) in NAME_TABLES.items():
+            try:
+                out += [(typ, tbl, tag) for typ, tag in con.execute("SELECT %s, %s FROM %s" % (tc, nc, tbl))]
+            except sqlite3.Error:
+                continue
+    finally:
+        con.close()
+    return out
+
+
+def types_key(rows, hid=True):
+    """What a name table was made for: these types and tags, with HD's texts in charge or not."""
+    return ("hid:" if hid else "vanilla:") + hashlib.sha256(repr(sorted(map(repr, rows))).encode("utf-8")).hexdigest()[:16]
+
+
+def build(db=None, out=None, verbose=True, hid=True):
+    """hid=False: vanilla profile (see _source_files).
+    The game replaces its live DB whenever it starts a game or returns to the main menu, also during the seconds the
+    text files take. So the types are read first, and the table carries the key of the types it really holds: never
+    a key taken from the DB at another moment (ensure)."""
+    db, out = db or default_db(), out or CACHE
+    db_rows = read_types(db)
+    if not any(tbl == "Leaders" for _typ, tbl, _tag in db_rows):
+        raise ValueError("no leaders in %s" % db)
     text = {l: {} for l in LANGS}
     game_files, mod_files, ws_files = _source_files(hid)
     nfiles = 0
@@ -256,24 +285,19 @@ def build(db=None, out=CACHE, verbose=True, hid=True):
                     text[lang].setdefault(tag, t)
                 else:
                     text[lang][tag] = t
-    con = env.connect_ro(db)
     types = {}
-    for tbl, (tc, nc) in NAME_TABLES.items():
-        try:
-            rows = con.execute("SELECT %s, %s FROM %s" % (tc, nc, tbl)).fetchall()
-        except sqlite3.Error:
-            continue
-        for typ, tag in rows:
-            e = {"table": tbl, "tag": tag}
-            for l, key in (("zh_Hans_CN", "zh"), ("en_US", "en")):
-                v = text[l].get(tag)
-                if v is not None:
-                    e[key] = _resolve(v, text[l]).strip()
-            types[typ] = e
+    for typ, tbl, tag in db_rows:
+        e = {"table": tbl, "tag": tag}
+        for l, key in (("zh_Hans_CN", "zh"), ("en_US", "en")):
+            v = text[l].get(tag)
+            if v is not None:
+                e[key] = _resolve(v, text[l]).strip()
+        types[typ] = e
     data = {"built": time.strftime("%Y-%m-%d %H:%M:%S"), "database": db, "files_with_text": nfiles, "hid": bool(hid),
+            "key": types_key(db_rows, hid),
             "counts": {l: len(text[l]) for l in LANGS}, "types": types}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    tmp = "%s.%d.tmp" % (out, os.getpid())         # parallel workers may build at the same time
+    tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())     # parallel workers may build at the same time
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=0, sort_keys=True)
     os.replace(tmp, out)
@@ -282,6 +306,23 @@ def build(db=None, out=CACHE, verbose=True, hid=True):
         print("l10n: %d text files, zh %d / en %d tags; %d types, %d without zh -> %s"
               % (nfiles, len(text["zh_Hans_CN"]), len(text["en_US"]), len(types), miss, out))
     return data
+
+
+def table_key(path=None):
+    """Key of the table on disk; None: no table, unreadable, or from a version without keys (0.5.3 and earlier)."""
+    try:
+        with open(path or CACHE, encoding="utf-8") as f:
+            return json.load(f).get("key")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def ensure(db, hid=True):
+    """Make the table on disk the one of this gameplay DB. -> True when it had to be built."""
+    if table_key() == types_key(read_types(db), hid):
+        return False
+    build(db=db, verbose=False, hid=hid)
+    return True
 
 
 def _pretty(typ):
@@ -296,8 +337,10 @@ def _pretty(typ):
 
 class Names:
     _inst = None
+    _sig = None
 
-    def __init__(self, path=CACHE):
+    def __init__(self, path=None):
+        path = path or CACHE
         self.types = {}
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as f:
@@ -305,11 +348,25 @@ class Names:
 
     @classmethod
     def get(cls):
-        if cls._inst is None:
-            if not os.path.isfile(CACHE):
-                build(verbose=False)
-            cls._inst = cls()
+        """The table on disk, read again when it was rebuilt meanwhile (the app runs for hours)."""
+        if not os.path.isfile(CACHE):
+            build(verbose=False)
+        st = os.stat(CACHE)
+        sig = (CACHE, st.st_mtime_ns, st.st_size)
+        if cls._inst is None or cls._sig != sig:
+            cls._inst, cls._sig = cls(), sig
         return cls._inst
+
+    @classmethod
+    def for_db(cls, db):
+        """The names of exactly this gameplay DB's types (the order of random leaders depends on them)."""
+        con = env.connect_ro(db)
+        try:
+            hid = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name LIKE 'HD\\_%' ESCAPE '\\' LIMIT 1").fetchone()
+        finally:
+            con.close()
+        ensure(db, bool(hid))
+        return cls.get()
 
     def zh(self, typ):
         if typ is None:

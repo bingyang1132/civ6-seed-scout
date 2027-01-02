@@ -11,7 +11,7 @@ A game that cannot be compared (another HD version or mod set than the data in u
 "incomparable" with the reason, never "different".
 
 <HOME>/autocheck/results.json   {key: verdict}, newest last; key = file name, time and size of the save + map fingerprint +
-                                module setting (the game moves AutoSave_0001 into auto\\prev: same key, not checked again)
+                                module setting + REV (the game moves AutoSave_0001 into auto\\prev: same key, not checked again)
 <HOME>/autocheck/work/          the last generated map
 """
 import json
@@ -36,6 +36,7 @@ from paths import engine_env
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 MAX_FILES = 80          # newest saves looked at
 MAX_GAMES = 8           # first-turn games tried until one can be compared
+REV = 2             # raise it when earlier verdicts may be wrong: they are checked again (2: wrong leader names, 0.5.3)
 KEEP = 60               # verdicts kept
 TIMEOUT = 1800
 HUTS_TAKEN = 3          # a save made by hand during turn 1: a unit may already have entered this many villages
@@ -221,7 +222,7 @@ class AutoCheck:
         first = None
         for s in saves:
             d = self._describe(s)
-            key = "%s|%d|%d|%s|%s" % (os.path.basename(s[0]), s[1].st_mtime_ns, s[1].st_size, ctx["fp"], ctx["post"])
+            key = "%s|%d|%d|%s|%s|%d" % (os.path.basename(s[0]), s[1].st_mtime_ns, s[1].st_size, ctx["fp"], ctx["post"], REV)
             old = {} if force else self._results()
             if key in old:
                 return dict(d, **old[key])

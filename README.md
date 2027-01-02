@@ -22,6 +22,7 @@
 - 关键城邦一定出现：选上的城邦刷出的每张图都一定有，拿到种子按默认设置开局即可，不用在游戏里设城邦。
 - 筛选和打分：出生点附近的关键城邦、异大陆、海洋、淡水、河流、自然奇观、战略资源、山脉格、
   和而不同（Harmony in Diversity）的行业资源等，见 [docs/filters.md](docs/filters.md)。
+- 必须条件视图：在结果表上方勾掉部分“必须”条件，立即看到放宽后哪些图能通过，不用重新刷图。
 - 每张图的详细报告：出生点 9 环逐格（地形、地貌、河流、资源）、全部文明和城邦、全图缩略图。
 - 收藏与分享码：收藏的图可以导出或用一行 `SS1:…` 分享码发给别人，见 [docs/share-codes.md](docs/share-codes.md)。
 - 自动抽检：你开过的局，第 1 回合的存档里有整张地图。刷图器会重新生成这张图并逐格比对，默认打开，不需要装模组。
@@ -59,7 +60,7 @@ python seedscout\mapgen\app\server.py --open          # 网页界面
 python seedscout\mapgen\roll.py --help                # 命令行批量刷图
 cmd /c seedscout\mapgen\cext\build.bat                # 可选：编译 C 加速模块（快约 4–5 倍，需要 MSVC 2022 Build Tools）
 python -m unittest discover -s tests\app              # 测试（另有 tests\scout；tests\capture 见文件头）
-python tools\build_seedscout.py --version 0.5.3       # 打包 dist\Civ6SeedScout-0.5.3-win64.zip（需要 MSVC 2022 Build Tools）
+python tools\build_seedscout.py --version 0.5.4       # 打包 dist\Civ6SeedScout-0.5.4-win64.zip（需要 MSVC 2022 Build Tools）
 ```
 
 目录：`seedscout\mapgen\`（地图生成、`app\` 网页界面、`scout\` 分析与筛选、`setup\` 随机玩家、`capture\`
@@ -97,6 +98,8 @@ It contains no game files: at run time it reads the game, mods and cache databas
 - Filters and scoring: key city-states near the start, foreign continents, sea, fresh water, rivers, natural
   wonders, strategic resources, mountain tiles, Harmony in Diversity industry resources
   ([docs/filters.md](docs/filters.md)).
+- Required-condition view: untick some required conditions above the results table to see at once which maps pass with
+  the rest, without generating maps again.
 - Per-map report: 9 rings around the start plot tile by tile, all civilizations and city-states, map overview.
 - Favorites and share codes ([docs/share-codes.md](docs/share-codes.md)).
 - Automatic check (on by default): reads the turn-1 save of your latest game, generates the same map again and compares it

@@ -111,14 +111,14 @@ def _collator(locale):
         return (lambda a, b: (a > b) - (a < b)), "code point order (no collator available)"
 
 
-def _names(tags, language, e):
+def _names(tags, language, e, gameplay_db):
     """{tag: localized text} for the display language; source description."""
     out, src = {}, []
     if language in ("zh_Hans_CN", "en_US"):
         try:
             sys.path.insert(0, os.path.join(MAPGEN, "scout"))
             import l10n
-            nm = l10n.Names.get()
+            nm = l10n.Names.for_db(gameplay_db)
             key = "zh" if language == "zh_Hans_CN" else "en"
             by_tag = {}
             for _t, ent in nm.types.items():
@@ -158,7 +158,7 @@ def derive(gameplay_db, language=None, e=None):
         if l not in civ_of:
             leaders.append(l)
             civ_of[l], tag_of[l] = c, tag
-    names, nsrc = _names(sorted(set(tag_of.values())), language, e)
+    names, nsrc = _names(sorted(set(tag_of.values())), language, e, gameplay_db)
     cmp, csrc = _collator(language)
     key = {l: names.get(tag_of[l]) or l for l in leaders}
     out = sorted(leaders, key=functools.cmp_to_key(lambda a, b: cmp(key[a], key[b])))

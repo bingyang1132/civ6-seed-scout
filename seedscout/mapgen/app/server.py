@@ -48,7 +48,7 @@ import gamemodes  # noqa: E402  (mapgen/gamemodes.py)
 import playersetup  # noqa: E402  (mapgen/playersetup.py)
 import validate  # noqa: E402
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 # shown on the 关于 page and in the footer
 LINKS = {"author": "bingyang1132",
          "github": "https://github.com/bingyang1132/civ6-seed-scout",
@@ -119,7 +119,7 @@ class App:
         self._env_t = 0
         self._meta = None
         self._meta_key = None
-        self._l10n_tried = None
+        self._l10n_failed = None
         self.engine = None
         self.engine_key = None
         self.validator = validate.Validator(self.home)
@@ -166,28 +166,19 @@ class App:
             if sd not in sys.path:
                 sys.path.insert(0, sd)
             import l10n
-            # the table lists the types of ONE gameplay DB: rebuilt when the DB in use has other types
-            # (fingerprint kept next to the cache), e.g. first built from base-game data, then HID
+            # the table lists the types of ONE gameplay DB: rebuilt when the DB in use has others (l10n.ensure)
             with self.lock:
                 f = self.env()["fields"]
                 db = f["gameplay_db"]["value"] if f["gameplay_db"]["ok"] else None
-                prof = self.profile()
-                fp, side = hidmeta.fingerprint(db), l10n.CACHE + ".fp"
-                if fp and prof != "hid":      # vanilla: HID's texts only fill gaps (l10n._source_files)
-                    fp = prof + ":" + fp
-                try:
-                    with open(side, encoding="utf-8") as fh:
-                        have = fh.read().strip()
-                except OSError:
-                    have = None
-                stale = not os.path.isfile(l10n.CACHE) or (fp and have != fp)
-                if db and stale and self._l10n_tried != (db, fp):
-                    self._l10n_tried = (db, fp)
-                    print("building the name table: %s" % l10n.CACHE, flush=True)
-                    l10n.build(db=db, out=l10n.CACHE, verbose=False, hid=prof == "hid")
-                    if fp:
-                        with open(side, "w", encoding="utf-8") as fh:
-                            fh.write(fp)
+                if db:
+                    what = (db, os.path.getmtime(db), self.profile())
+                    if self._l10n_failed != what:
+                        try:
+                            if l10n.ensure(db, self.profile() == "hid"):
+                                print("name table built: %s" % l10n.CACHE, flush=True)
+                        except Exception:  # noqa: BLE001  (an older table is better than none; not tried again for this DB)
+                            self._l10n_failed = what
+                            traceback.print_exc()
             if not os.path.isfile(l10n.CACHE):
                 return None
             return l10n.Names(l10n.CACHE)

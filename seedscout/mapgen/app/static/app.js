@@ -1066,6 +1066,40 @@ $("#run-sel").addEventListener("change", () => { CUR = $("#run-sel").value; ROWS
 $("#run-stop").addEventListener("click", async () => { if (CUR) { await api(`/api/runs/${CUR}/stop`, {}); toast("已请求停止"); setTimeout(() => pollRun(), 800); } });
 $("#run-resume").addEventListener("click", async () => { if (CUR) { try { await api(`/api/runs/${CUR}/resume`, {}); toast("继续运行"); pollRun(); } catch (e) { toast(e.message); } } });
 $("#only-pass").addEventListener("change", renderRows);
+// ---- 必须条件视图: judge the listed maps again without some of the run's 必须 conditions. Only this table changes; the
+// stored results, the reports, the favourites and the statistics keep all conditions.
+const HARDOFF = {};                                   // run id -> Set of the conditions taken out, until the page is closed
+const hardItems = () => RSTATS ? RSTATS.rules.map((it, k) => ({it, k})).filter(({it}) => it.on !== false && (it.any || it.mode === "hard")) : [];
+const hardOff = () => HARDOFF[CUR] || (HARDOFF[CUR] = new Set());
+function viewStatus(r) {
+  const off = hardOff();
+  if (r.status !== "fail" || !off.size || !r.rules) return r.status;
+  return hardItems().every(({it}) => off.has(it.id) || (ruleOf(r, it.id) || [])[1]) ? "pass" : "fail";
+}
+function failsHtml(r) {                               // one reason per failed 必须 condition, in the order of the conditions
+  const fails = r.fails || [], off = hardOff();
+  const ids = hardItems().filter(({it}) => !(ruleOf(r, it.id) || [])[1]).map(({it}) => it.id);
+  return fails.map((t, i) => off.size && ids.length === fails.length && off.has(ids[i]) ? `<span class="ign">${esc(t)}</span>` : esc(t)).join("；");
+}
+function renderHardView() {
+  const box = $("#hard-view"), items = hardItems(), off = hardOff();
+  const t = ROWS.filter(r => r.status === "pass" || r.status === "fail"), n0 = t.filter(r => r.status === "pass").length;
+  if (!items.length || !t.length) { box.innerHTML = ""; return; }
+  const open = !box.firstElementChild || box.firstElementChild.open;
+  const head = off.size ? `视图通过 <b class="ok">${t.filter(r => viewStatus(r) === "pass").length}</b> / ${t.length} 张（全部必须条件时通过 ${n0} 张）`
+    : `勾掉暂不想管的必须条件，看哪些“未通过”的图在放宽后能通过（${t.length} 张里现在通过 ${n0} 张）`;
+  box.innerHTML = `<details${open ? " open" : ""}><summary><b>必须条件视图</b> <span class="muted">${head}</span></summary>` +
+    items.map(({it, k}) => `<label class="${off.has(it.id) ? "off" : ""}"><input type="checkbox" data-hard="${esc(it.id)}"${off.has(it.id) ? "" : " checked"}> <b>#${k + 1}</b> ${esc((RSTATS.texts || {})[it.id] || it.id)}</label>`).join("") +
+    (off.size ? '<button class="mini" data-hardall>恢复全部必须条件</button>' : "") +
+    `<div class="muted">只改本页列表的展示：报告、收藏和上面的条件统计仍按全部条件算。</div></details>`;
+}
+$("#hard-view").addEventListener("change", e => {
+  const id = e.target.dataset.hard; if (!id) return;
+  if (e.target.checked) hardOff().delete(id); else hardOff().add(id);
+  renderRows();
+  const b = $$("#hard-view [data-hard]").find(x => x.dataset.hard === id); if (b) b.focus();
+});
+$("#hard-view").addEventListener("click", e => { if (e.target.dataset.hardall !== undefined) { hardOff().clear(); renderRows(); } });
 async function pollRun(reset) {
   clearTimeout(POLL);
   if (!CUR) { $("#rows").innerHTML = ""; $("#run-head").innerHTML = ""; renderErrBox(null); return; }
@@ -1190,8 +1224,8 @@ function ruleCols() {   // one column per rule of the run (leaf rules, groups sh
   const out = [];
   RSTATS.rules.forEach((it, k) => {
     if (it.on === false) return;
-    if (it.any) it.any.forEach((m, j) => out.push({id: m.id, label: `#${k + 1}${"abcdefghij"[j]}`, rule: m}));
-    else out.push({id: it.id, label: `#${k + 1}`, rule: it});
+    if (it.any) it.any.forEach((m, j) => out.push({id: m.id, top: it.id, label: `#${k + 1}${"abcdefghij"[j]}`, rule: m}));
+    else out.push({id: it.id, top: it.id, label: `#${k + 1}`, rule: it});
   });
   return out;
 }
@@ -1207,7 +1241,7 @@ function stratText(m) {
 }
 function val(r, k) {
   const m = r.metrics || {};
-  if (k === "status") return {pass: 0, fail: 1, skipped: 2, error: 3}[r.status] ?? 4;
+  if (k === "status") return {pass: 0, fail: 1, skipped: 2, error: 3}[viewStatus(r)] ?? 4;
   if (k === "score") return r.score ?? -1e9;
   if (k === "game_seed" || k === "civ_zh" || k === "seconds") return r[k];
   if (k === "fails") return (r.fails || []).length;
@@ -1219,8 +1253,9 @@ function val(r, k) {
   return m[k] ?? (typeof m[k] === "boolean" ? m[k] : 999);
 }
 function renderRows() {
-  const only = $("#only-pass").checked;
-  let rows = ROWS.filter(r => !only || r.status === "pass");
+  renderHardView();
+  const only = $("#only-pass").checked, off = hardOff();
+  let rows = ROWS.filter(r => !only || viewStatus(r) === "pass");
   const k = SORT.key;
   rows = rows.slice().sort((a, b) => {
     let x = val(a, k), y = val(b, k);
@@ -1237,12 +1272,13 @@ function renderRows() {
   const body = rows.map((r, i) => {
     const m = r.metrics || {};
     const pair = `${r.game_seed} ${r.map_seed}`;
-    const st = {pass: '<span class="ok">通过</span>', fail: '<span class="bad">未通过</span>', skipped: '<span class="muted">跳过</span>', error: '<span class="bad errlink" title="点击查看完整错误信息">出错</span>'}[r.status] || esc(r.status);
+    const st = {pass: '<span class="ok">通过</span>', fail: '<span class="bad">未通过</span>', skipped: '<span class="muted">跳过</span>', error: '<span class="bad errlink" title="点击查看完整错误信息">出错</span>'}[viewStatus(r)] || esc(r.status);
+    const inView = viewStatus(r) !== r.status;          // passes only without the conditions taken out
     const keys = (m.key_cs || []).map(x => `${x[0]}${x[1]}${x[2] ? "" : "海"}`).join("，") || "-";
-    const reason = r.status === "skipped" ? r.reason : r.status === "error" ? (r.error_head || r.error) : (r.fails || []).join("；");
+    const reason = r.status === "skipped" ? esc(r.reason || "") : r.status === "error" ? esc(r.error_head || r.error || "") : failsHtml(r);
     const clickable = r.status === "pass" || r.status === "fail";
-    return `<tr class="${clickable ? "r" : r.status === "error" ? "e" : ""} ${r.status}" data-tag="${esc(r.tag)}"${r.status === "error" ? ' title="点击查看完整错误信息"' : ""}>
-      <td class="num">${i + 1}</td><td>${st}</td><td class="num">${dash(r.score)}</td>
+    return `<tr class="${clickable ? "r" : r.status === "error" ? "e" : ""} ${inView ? "pass viewpass" : r.status}" data-tag="${esc(r.tag)}"${r.status === "error" ? ' title="点击查看完整错误信息"' : ""}>
+      <td class="num">${i + 1}</td><td>${st}${inView ? ' <span class="viewtag" title="按全部必须条件是未通过">视图通过</span>' : ""}</td><td class="num">${dash(r.score)}</td>
       <td class="seed">${clickable ? `<button class="star${FAVKEYS.has(CUR + "/" + r.tag) ? " on" : ""}" data-star="${esc(r.tag)}" title="收藏">${FAVKEYS.has(CUR + "/" + r.tag) ? "★" : "☆"}</button> ` : ""}${esc(r.game_seed)} / ${esc(r.map_seed)} <button class="copy" data-copy="${esc(pair)}" title="复制“游戏种子 地图种子”">复制</button></td>
       <td>${esc(r.civ_zh || "-")}${r.leader_zh ? "（" + esc(r.leader_zh) + "）" : ""}</td><td>${esc(keys)}</td>
       <td class="num">${dash(m.foreign)}</td><td class="num">${dash(m.sea)}</td><td class="num">${dash(m.ocean)}</td>
@@ -1252,9 +1288,9 @@ function renderRows() {
       ${legacy ? `<td class="num" title="${m.fresh_n ? m.fresh_n + " 环内淡水陆地格" : ""}">${dash(m.fresh)}</td><td class="num" title="${m.mtn_n ? m.mtn_n + " 环内山脉格" : ""}">${dash(m.mtn)}</td>
       <td title="所选类别中、N 环内同种≥M 个的资源种数">${esc(indText(m))}</td><td class="num" title="${esc(m.nw ? (m.nw.list || []).map(x => zhOf("natural_wonders", x[0]) + x[1] + "环").join("、") : "")}">${m.nw ? m.nw.n : "-"}</td><td>${esc(stratText(m))}</td>` : ""}
       ${rc.map(c => { const e = ruleOf(r, c.id); if (!e) return "<td></td>";
-        const soft = c.rule.mode === "soft", v = e[2] == null ? (c.rule.agg && c.rule.agg.fn === "nearest" ? "无" : "-") : e[2];
-        return `<td class="num ${soft ? "" : e[1] ? "ok" : "bad"}" title="${esc((RSTATS.texts || {})[c.id] || "")}">${esc(v)}${soft && e[3] ? `<span class="muted">+${e[3]}</span>` : ""}</td>`; }).join("")}
-      <td class="reason">${esc(reason || "")}</td><td class="num">${r.seconds == null ? "-" : dash(r.seconds) + "s"}</td></tr>`;
+        const soft = c.rule.mode === "soft", ign = off.has(c.top), v = e[2] == null ? (c.rule.agg && c.rule.agg.fn === "nearest" ? "无" : "-") : e[2];
+        return `<td class="num ${soft ? "" : ign ? "muted" : e[1] ? "ok" : "bad"}" title="${esc((RSTATS.texts || {})[c.id] || "")}">${esc(v)}${soft && e[3] ? `<span class="muted">+${e[3]}</span>` : ""}</td>`; }).join("")}
+      <td class="reason">${reason}</td><td class="num">${r.seconds == null ? "-" : dash(r.seconds) + "s"}</td></tr>`;
   }).join("");
   $("#rows").innerHTML = `<tr>${th}</tr>` + (body || `<tr><td colspan="${cols.length + rc.length}" class="muted">还没有结果</td></tr>`);
 }

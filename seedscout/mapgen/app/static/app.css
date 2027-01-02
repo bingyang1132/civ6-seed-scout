@@ -134,6 +134,11 @@ select.mode.hard, span.mode.hard { color: var(--bad); font-weight: bold; } selec
 .picker .pi { padding: 2px 4px; cursor: pointer; font-size: 15px; border-bottom: 1px solid #f0f0f0; } .picker .pi:hover { background: var(--key); }
 table.stats td:nth-child(2) { max-width: 560px; }
 #run-rulestats { margin: 6px 0; }
+#hard-view { margin: 8px 0 4px; font-size: 14px; }
+#hard-view label { display: inline-block; margin: 2px 14px 2px 0; } #hard-view label.off { color: #999; text-decoration: line-through; }
+table.rows tr.viewpass td:first-child { border-left-color: #c26a00; }
+.viewtag { color: #c26a00; font-size: 12px; white-space: nowrap; }
+.reason .ign { color: #999; text-decoration: line-through; }
 
 /* settings group sub-tabs, about page, footer */
 .subtabs { display: flex; gap: 6px; margin: 8px 0 0; border-bottom: 1px solid #e3ddd0; }
